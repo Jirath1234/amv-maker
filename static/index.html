@@ -70,8 +70,9 @@
     <div id="inspector" hidden>
       <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div><p id="meaning" hidden></p>
       <div class="tools">
-        <button id="swap">ฉากอื่นที่เข้ากัน</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+        <button id="swap">ฉากอื่นที่เข้ากัน</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="sound">เปิดเสียงฉากนี้</button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
       </div>
+      <div id="levels" hidden><label>เสียงฉาก <input id="voicelevel" type="range" min="0.1" max="1.5" step="0.05"></label><label>เพลงระหว่างนี้ <input id="ducklevel" type="range" min="0" max="1" step="0.05"></label><button id="longer">ให้ฉากนี้เล่นต่อในคลิปถัดไป</button></div>
       <div id="ideas" hidden></div>
       <label class="slip">จุดเริ่มในฉาก <input id="slip" type="range"></label>
     </div>
@@ -101,7 +102,7 @@
     <div class="row"><button id="tapsave" class="main">บันทึก</button><button id="tapedit">แก้เนื้อเพลง</button><span id="tapcount"></span></div>
   </div></dialog>
 <div id="toast" role="status" hidden></div>
-<audio id="song" preload="auto"></audio>
+<audio id="song" preload="auto"></audio><audio id="voice" preload="auto"></audio>
 <script src="/static/app.js"></script>
 </body>
 </html>

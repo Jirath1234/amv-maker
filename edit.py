@@ -6,6 +6,7 @@ from fractions import Fraction
 import numpy as np
 
 PACE = {"slow": 1.6, "normal": 1.0, "fast": .5}
+ALIKE = 6    # ภาพต่างกันไม่ถึงเท่านี้ (จาก 255) ถือว่าเป็นมุมเดิมที่ตัดกลับมา
 MARGIN = 2   # เว้นขอบฉากกี่เฟรม กันภาพฉากข้าง ๆ แลบเข้ามา
 
 
@@ -97,11 +98,18 @@ class Picker:
                      for g in project.get("ai_segs") or []]
         self.oped = oped_ids(project)
         self.oped_used, self.oped_max = 0, 10 ** 6
+        self.row = {s["id"]: k for k, s in enumerate(project["shots"])}
+        self.sigs = np.array([s["sig"] for s in project["shots"]], np.float32)
+        self.alike = np.zeros(len(self.sigs), bool)      # หน้าตาเหมือนฉากที่ใช้ไปแล้ว
         for c in clips:
             self.use(c)
 
     def use(self, c):
-        self.used.setdefault(c["shot"], []).append((c["src"], c["src"] + c["frames"]))
+        a, z = c["src"], c["src"] + c["frames"]
+        for s in self.byid.values():     # คลิปที่เล่นต่อเนื่องอาจกินหลายฉาก
+            if s["id"] == c["shot"] or (s["a"] < z - MARGIN and a + MARGIN < s["z"]):
+                self.used.setdefault(s["id"], []).append((a, z))
+                self.alike |= np.abs(self.sigs - self.sigs[self.row[s["id"]]]).mean(1) < ALIKE
         self.oped_used += c["shot"] in self.oped
 
     def window(self, shot, need, energy):
@@ -136,43 +144,47 @@ class Picker:
             return score / 10
         return .25 if set(best["moods"]) & set(self.info.get(str(sid), {}).get("moods", [])) else 0
 
-    def rank(self, need, energy, where, near=(), avoid=(), when=None, count=1, strict=True):
-        """เรียงฉากที่เหมาะกับช่องนี้ near = ฉากข้างเคียง, avoid = ฉากที่ไม่เอา, when = ช่วงวินาทีในเพลง"""
+    def rank(self, need, energy, where, near=(), avoid=(), when=None, count=1, fresh=False):
+        """เรียงฉากที่เหมาะกับช่องนี้ near = ฉากข้างเคียง, avoid = ฉากที่ไม่เอา, when = ช่วงวินาทีในเพลง
+
+        ฉากที่ยังไม่เคยใช้มาก่อนเสมอ fresh = ถ้าไม่เหลือฉากใหม่ ให้คืนว่าง ไม่เอาของซ้ำ"""
         smart = bool(self.segs) and when is not None
-        for reuse in (False, True):
-            found = []
-            for s in self.shots:
-                sid = s["id"]
-                if sid in avoid or (reuse and sid in near):
-                    continue
-                if strict and sid in self.oped and self.oped_used >= self.oped_max:
-                    continue
-                if reuse:
-                    src = s["a"] + MARGIN if s["z"] - s["a"] - 2 * MARGIN >= need else None
-                else:
-                    src = self.window(s, need, energy)
-                if src is None:
-                    continue
-                cost = abs(s["rank"] - energy) * (.5 if smart else 1)
-                cost += self.story * (.4 if smart else 1) * abs(self.pos[sid] - where)
-                cost += .35 * len(self.used.get(sid, [])) + self.rng.random() * (.1 if smart else .2)
-                info = self.info.get(str(sid), {})
-                cost += 1.5 * bool(info.get("weird")) + .8 * bool(info.get("credit")) + .4 * (sid in self.oped)
-                fit = self.fit(sid, *when) if smart else 0
-                cost -= 1.8 * fit
-                for n in near:
-                    if n == sid:
-                        cost += 1.5
-                    elif n in self.byid:
-                        gap = np.mean(np.abs(np.subtract(s["sig"], self.byid[n]["sig"])))
-                        cost += max(0, 1 - gap / 14) * .8
-                found.append((cost, sid, int(src), fit))
-            if found:
-                return [{"shot": i, "src": src, "fit": round(f, 2)} for _, i, src, f in sorted(found)[:count]]
-        return []
+        tiers = [[] for _ in range(5)]
+        for s in self.shots:
+            sid = s["id"]
+            if sid in avoid:
+                continue
+            used, src = sid in self.used, self.window(s, need, energy)
+            if src is not None and not used:
+                # 0 ฉากใหม่, 1 ฉากใหม่แต่ภาพเหมือนฉากที่ใช้แล้ว, 2 ฉาก OP/ED เกินโควตา
+                tier = 2 if sid in self.oped and self.oped_used >= self.oped_max else int(self.alike[self.row[sid]])
+            elif fresh:
+                continue
+            elif src is not None:
+                tier = 3          # ฉากเดิมแต่คนละช่วง
+            elif usable_frames(s) >= need and sid not in near:
+                tier, src = 4, s["a"] + MARGIN
+            else:
+                continue
+            cost = abs(s["rank"] - energy) * (.5 if smart else 1)
+            cost += self.story * (.4 if smart else 1) * abs(self.pos[sid] - where)
+            cost += .35 * len(self.used.get(sid, [])) + self.rng.random() * (.1 if smart else .2)
+            info = self.info.get(str(sid), {})
+            cost += 1.5 * bool(info.get("weird")) + .8 * bool(info.get("credit")) + .4 * (sid in self.oped)
+            fit = self.fit(sid, *when) if smart else 0
+            cost -= 1.8 * fit
+            for n in near:
+                if n == sid:
+                    cost += 1.5
+                elif n in self.row:
+                    gap = np.abs(self.sigs[self.row[sid]] - self.sigs[self.row[n]]).mean()
+                    cost += max(0, 1 - gap / 14) * .8
+            tiers[tier].append((cost, sid, int(src), fit))
+        got = [x for t in tiers for x in sorted(t)][:count]
+        return [{"shot": i, "src": src, "fit": round(f, 2)} for _, i, src, f in got]
 
     def pick(self, *args, **kw):
-        got = self.rank(*args, **kw) or self.rank(*args, **{**kw, "strict": False})
+        got = self.rank(*args, **kw)
         return {k: got[0][k] for k in ("shot", "src")} if got else None
 
 
@@ -204,9 +216,6 @@ def place_focus(p, pk, slots, beat_frames, lyrics, start):
     fps, fixed = float(pk.fps), {}
     wanted = focus_shots(pk.shots, p["options"].get("focus") or [], fps)
     wanted = sorted((s for s in wanted if usable_frames(s) >= 6), key=lambda s: -s["rank"])
-    # สั่งเน้นไม่กี่ฉาก ให้โผล่ฉากละสองครั้ง
-    if wanted and len(wanted) <= len(slots) / 10:
-        wanted = wanted + wanted
     for s in wanted:
         def heat(slot):
             a, z = slot
@@ -242,32 +251,33 @@ def make_edit(p, seed=None):
     cuts = plan_cuts(p["song"], lyrics, start, end, p["options"]["pace"], cap)
     grid = sorted({round((t - start) * fps) for t in cuts})
     beat_frames = [round((b - start) * fps) for b in p["song"]["beats"]]
-    longest = max(usable_frames(s) for s in pk.shots)
     pk.oped_max = max(1, round(.12 * len(grid)))   # มีฉาก OP/ED ได้นิดหน่อย
     slots, fixed = place_focus(p, pk, [(a, z) for a, z in zip(grid, grid[1:])], beat_frames, lyrics, start)
-    slots = slots[::-1]
-    out = []
-    while slots:
-        a, z = slots.pop()
+    placed = dict(fixed)                    # เฟรมเริ่ม -> คลิป
+    todo = [x for x in slots if x[0] not in fixed]
+    while todo:
+        # ช่องยาวเลือกก่อน เพราะฉากยาวมีน้อย ไม่งั้นช่องสั้นแย่งไปแล้วต้องวนฉากเดิม
+        a, z = todo.pop(max(range(len(todo)), key=lambda k: (todo[k][1] - todo[k][0], -todo[k][0])))
         n = z - a
-        if a in fixed:
-            out.append(fixed[a])
-            continue
-        energy = energy_at(p["song"], lyrics, start + a / fps, start + z / fps)
-        near = [c["shot"] for c in out[-3:]]
-        got = pk.pick(n, energy, (a + z) / 2 / grid[-1], near, when=(start + a / fps, start + z / fps)) if n <= longest else None
-        if got is None and n > .8 * fps:
-            # ไม่มีฉากยาวพอ: แบ่งช่องที่บีตใกล้กึ่งกลางที่สุด
+        when = start + a / fps, start + z / fps
+        around = sorted(placed)
+        k = bisect_left(around, a)
+        near = [placed[x]["shot"] for x in around[max(0, k - 2):k + 2] if abs(x - a) < 12 * fps]
+        args = n, energy_at(p["song"], lyrics, *when), (a + z) / 2 / grid[-1], near
+        got = pk.pick(*args, when=when, fresh=True)
+        if got is None and n > 1.6 * fps:
+            # ไม่เหลือฉากใหม่ที่ยาวพอ: แบ่งช่องที่บีตใกล้กึ่งกลางที่สุด ดีกว่าวนฉากเดิม
             mid = _near([b for b in beat_frames if a + n * .25 <= b <= z - n * .25], (a + z) / 2) or (a + z) // 2
-            slots += [(mid, z), (a, mid)]
+            todo += [(a, mid), (mid, z)]
             continue
+        if got is None:
+            got = pk.pick(*args, when=when)
         if got is None:
             s = max(pk.shots, key=usable_frames)
             got = {"shot": s["id"], "src": s["a"] + MARGIN}
-        clip = {"at": a, "frames": n, **got}
-        pk.use(clip)
-        out.append(clip)
-    return out
+        placed[a] = {"at": a, "frames": n, **got}
+        pk.use(placed[a])
+    return [placed[a] for a in sorted(placed)]
 
 
 def suggest(p, clips, i, avoid=(), count=8):
@@ -279,7 +289,9 @@ def suggest(p, clips, i, avoid=(), count=8):
     near = [x["shot"] for x in clips[max(0, i - 2):i] + clips[i + 1:i + 3]]
     total = clips[-1]["at"] + clips[-1]["frames"]
     args = (c["frames"], energy_at(p["song"], shifted_lyrics(p), a, z), (c["at"] + c["frames"] / 2) / total, near)
-    return (pk.rank(*args, avoid=set(avoid) | {c["shot"]}, when=(a, z), count=count)
+    # ฉากใหม่ก่อน ถ้าดูครบแล้ววนรอบใหม่ ไม่เหลือจริง ๆ ค่อยเสนอฉากที่ใช้แล้ว
+    return (pk.rank(*args, avoid=set(avoid) | {c["shot"]}, when=(a, z), count=count, fresh=True)
+            or pk.rank(*args, avoid={c["shot"]}, when=(a, z), count=count, fresh=True)
             or pk.rank(*args, avoid={c["shot"]}, when=(a, z), count=count))
 
 

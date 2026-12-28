@@ -128,6 +128,7 @@ def ai_key(p):
 def public(p):
     out = {k: v for k, v in p.items() if k != "shots"}
     out["shots"] = [{k: s[k] for k in ("id", "a", "z", "rank")} for s in p["shots"]] if p["shots"] else None
+    out["voice"] = (PROJECTS / p["id"] / "voice.m4a").exists()
     out["ai_stale"] = bool(p["ai_segs"]) and p["ai_key"] != ai_key(p)
     out["oped"] = sorted(edit.oped_ids(p)) if p["shots"] else []
     out["jobs"] = {k: {x: j[x] for x in ("state", "progress", "error", "note") if x in j} for (i, k), j in list(jobs.items()) if i == p["id"]}
@@ -191,7 +192,7 @@ def upload(pid, kind):
         abort(404)
     if ext not in (VIDEO_EXT if kind == "video" else SONG_EXT):
         return fail(f"ไม่รองรับไฟล์ {ext or 'ที่ไม่มีนามสกุล'}")
-    if running(pid, kind) or running(pid, "render") or running(pid, "ai") or (kind == "video" and running(pid, "subs")):
+    if running(pid, kind) or running(pid, "render") or running(pid, "ai") or running(pid, "voice") or (kind == "video" and running(pid, "subs")):
         return fail("ไฟล์เดิมกำลังถูกใช้งานอยู่ รอสักครู่แล้วลองใหม่", 409)
     size = request.content_length or 0
     if shutil.disk_usage(d).free < size * 1.2 + 5e8:
@@ -213,6 +214,7 @@ def upload(pid, kind):
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    (d / "voice.m4a").unlink(missing_ok=True)
     p = load(pid)
     change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": []}
     if kind == "video":
@@ -439,7 +441,8 @@ def clean_clips(p, raw):
     byid, at, out = {s["id"]: s for s in p["shots"]}, 0, []
     for c in raw:
         c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **{k: [int(x) for x in c[k]][:20] for k in ("noblur", "doblur") if c.get(k)},
-             **({"boxes": [clean_box(b) for b in c["boxes"][:8]]} if c.get("boxes") else {})}
+             **({"boxes": [clean_box(b) for b in c["boxes"][:8]]} if c.get("boxes") else {}),
+             **({"sound": min(1.5, max(.1, float(c["sound"]))), "duck": min(1, max(0, float(c["duck"])))} if c.get("sound") else {})}
         s = byid[c["shot"]]
         if c["at"] != at or c["frames"] < 1 or not s["a"] <= c["src"] < s["z"]:
             raise ValueError
@@ -500,7 +503,7 @@ def swap(pid):
     except (KeyError, TypeError, ValueError):
         return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
     if got:  # ฉากใหม่ ไม่ใช้ค่าเบลอที่ตั้งไว้กับฉากเดิม
-        got = {k: v for k, v in got.items() if k not in ("noblur", "doblur", "boxes")}
+        got = {k: v for k, v in got.items() if k not in ("noblur", "doblur", "boxes", "sound", "duck")}
     return jsonify(got) if got else fail("ไม่มีฉากอื่นที่ยาวพอสำหรับช่องนี้ ลองแบ่งคลิปก่อน")
 
 
@@ -520,7 +523,7 @@ def suggest(pid):
 
 @app.get("/media/<pid>/<name>")
 def serve(pid, name):
-    if name not in ("proxy.mp4", "song.wav"):
+    if name not in ("proxy.mp4", "song.wav", "voice.m4a"):
         abort(404)
     path = folder(pid) / name
     if not path.exists():
@@ -549,6 +552,26 @@ def thumb(pid, frame):
     return send_file(path, max_age=3600)
 
 
+def make_voice(pid):
+    d = folder(pid)
+    tmp = d / "voice.part.m4a"
+    try:
+        media.make_voice(d / load(pid)["video"]["file"], d / "song.wav", tmp)
+        os.replace(tmp, d / "voice.m4a")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@app.post("/api/p/<pid>/voice")
+def voice(pid):
+    """เตรียมเสียงจากอนิเมะ ทำครั้งแรกที่เปิดเสียงฉาก"""
+    if not ready(load(pid)):
+        return fail("ต้องรอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน", 409)
+    if not (folder(pid) / "voice.m4a").exists() and not running(pid, "voice"):
+        start_job(pid, "voice", lambda job: make_voice(pid))
+    return jsonify(ok=True)
+
+
 @app.post("/api/p/<pid>/render")
 def render(pid):
     height = request.get_json().get("height")
@@ -570,12 +593,21 @@ def render(pid):
             if not (d / "subs.npz").exists():
                 find_subs(pid, lambda x: None)
             spans = sub_spans(pid, p)
+        song, start, mixed = d / "song.wav", edit.song_range(p)[0], d / "mix.part.wav"
         try:
-            media.render(d / p["video"]["file"], d / "song.wav", tmp, p["video"], p["clips"], edit.song_range(p)[0],
+            if any(c.get("sound") for c in p["clips"]):
+                while running(pid, "voice"):
+                    time.sleep(.3)
+                if not (d / "voice.m4a").exists():
+                    make_voice(pid)
+                media.mix(song, d / "voice.m4a", p["clips"], edit.Fraction(p["video"]["fps"]), start, mixed)
+                song, start = mixed, 0
+            media.render(d / p["video"]["file"], song, tmp, p["video"], p["clips"], start,
                          height, lambda x: job.update(progress=x), lambda: job["cancel"], p["options"]["blur"], spans)
             os.replace(tmp, d / "output.mp4")
         finally:
             tmp.unlink(missing_ok=True)
+            mixed.unlink(missing_ok=True)
         save(pid, output={"at": time.time(), "height": media.output_size(p["video"], height)[1],
                           "size": (d / "output.mp4").stat().st_size})
 

@@ -1,7 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-const song = $('#song'), vids = [...document.querySelectorAll('#screen video')];
+const song = $('#song'), voice = $('#voice'), vids = [...document.querySelectorAll('#screen video')];
 let P = null, sel = -1, undo = [], tried = {}, uploads = {}, polling = 0, loaded = '', busy = false;
 
 // ---------- ตัวช่วย ----------
@@ -46,7 +46,7 @@ $('#new').onclick = guard(fresh);
 $('#projects').onchange = guard(e => open(e.target.value));
 $('#delete').onclick = guard(async () => {
   if (!confirm(`ลบ "${P.name}" พร้อมวิดีโอที่เรนเดอร์ไว้ในโปรเจกต์นี้ไหม? (ไฟล์ต้นฉบับของคุณไม่ถูกลบ)`)) return;
-  stop(); for (const m of [song, ...vids]) { m.removeAttribute('src'); m.load(); }
+  stop(); for (const m of [song, voice, ...vids]) { m.removeAttribute('src'); m.load(); }
   await api('p/' + P.id, 'DELETE'); const list = await api('projects'); list.length ? await open(list[0].id) : await fresh();
 });
 
@@ -87,7 +87,7 @@ function upload(kind, file) {
   const pid = P.id, ext = '.' + file.name.split('.').pop().toLowerCase();
   if (!KINDS[kind][2].split(',').includes(ext)) return toast(`ช่องนี้ไม่รองรับไฟล์ ${ext}`);
   if (kind !== 'lyrics' && P.clips.length && !confirm('เปลี่ยนไฟล์แล้วไทม์ไลน์ที่จัดไว้จะหายไป เปลี่ยนเลยไหม?')) return drawFiles();
-  if (kind !== 'lyrics') { stop(); for (const m of [song, ...vids]) { m.removeAttribute('src'); m.load(); } loaded = ''; }
+  if (kind !== 'lyrics') { P.voice = false; stop(); for (const m of [song, voice, ...vids]) { m.removeAttribute('src'); m.load(); } loaded = ''; }
   const x = new XMLHttpRequest();
   x.open('PUT', `/api/p/${pid}/file/${kind}?name=${encodeURIComponent(file.name)}`);
   x.upload.onprogress = e => { if (P.id === pid) { uploads[kind] = e.loaded / (e.total || 1); drawFiles(); } };
@@ -188,7 +188,7 @@ function drawTrack() {
   $('#wave path').setAttribute('d', pk.map((p, i) => `M${i} ${50 - p * 48}h.8V${50 + p * 48}h-.8z`).join(''));
   $('#beats').replaceChildren(...P.song.beats.map((t, i) => { if (t < a || t > b) return ''; const n = el('i', { className: i % 4 === P.song.downbeat ? 'bar' : '' }); n.style.left = (t - a) * z + 'px'; return n; }).filter(Boolean));
   $('#clips').replaceChildren(...P.clips.map((c, i) => {
-    const n = el('button', { className: i === sel ? 'sel' : '', ariaLabel: `คลิป ${i + 1}`, onclick: () => { if (editAreas) showAreas(false); select(i); seek(a + c.at / F); } });
+    const n = el('button', { className: (i === sel ? 'sel' : '') + (c.sound ? ' snd' : ''), ariaLabel: `คลิป ${i + 1}`, onclick: () => { if (editAreas) showAreas(false); select(i); seek(a + c.at / F); } });
     n.style.left = c.at / F * z + 'px'; n.style.width = c.frames / F * z + 'px'; n.style.backgroundImage = `url("${thumb(c.src + c.frames / 2)}")`; return n;
   }));
 }
@@ -198,6 +198,7 @@ function drawInspector() {
   $('#cliptitle').textContent = `คลิป ${sel + 1} จาก ${P.clips.length}`;
   $('#clipinfo').textContent = `${(c.frames / fps()).toFixed(2)} วินาที · มาจากนาทีที่ ${clockText(c.src / fps(), 0)} ในอนิเมะ`;
   $('#merge').disabled = sel === P.clips.length - 1; $('#split').disabled = c.frames < 12;
+  $('#sound').textContent = c.sound ? 'ปิดเสียงฉากนี้' : 'เปิดเสียงฉากนี้'; $('#levels').hidden = !c.sound; if (c.sound) { $('#voicelevel').value = c.sound; $('#ducklevel').value = c.duck; }
   $('#star').textContent = starred(s) ? 'เลิกเน้นฉากนี้' : 'เน้นฉากนี้';
   $('#bluroff').hidden = !P.options.blur.length; $('#bluroff').textContent = c.noblur || c.doblur ? 'กลับมาเบลออัตโนมัติ' : 'ปิดเบลออัตโนมัติคลิปนี้';
   const a = range()[0], g = segAt(a + c.at / fps(), a + (c.at + c.frames) / fps()), about = P.ai_shots?.[s.id]?.d;
@@ -229,6 +230,7 @@ function tick(force) {
     shown = i; stamp = mark(c); prepared = -1;
     if (playing) { vids[front].play().catch(() => { }); const n = P.clips[i + 1]; if (n) { vids[1 - front].pause(); vids[1 - front].currentTime = (n.src + .3) / F; prepared = i + 1; } select(i); }
   } else if (playing && !vids[front].seeking && Math.abs(vids[front].currentTime - want) > .12) vids[front].currentTime = want;
+  playVoice(t - a, playing);
   placeBlur(c);
   if (playing && vids[front].paused) vids[front].play().catch(() => { });
   $('#clock').textContent = `${clockText(t - a)} / ${clockText(b - a)}`;
@@ -237,8 +239,31 @@ function tick(force) {
   if (playing && (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth * .85)) sc.scrollLeft = x - sc.clientWidth * .15;
   if (playing && t >= b - .02) stop();
 }
+// เสียงฉาก: เพลงค่อย ๆ เบาลงก่อนถึงคลิป แล้วค่อยกลับมา (สูตรเดียวกับตอนเรนเดอร์)
+const RAMP = .3, EDGE = .08;
+const joined = i => { const x = P.clips[i], y = P.clips[i + 1]; return x?.sound && y?.sound && x.src + x.frames === y.src; };
+function playVoice(t, playing) {
+  let low = 1, now = null, next = null; const F = fps();
+  P.clips.forEach((c, i) => {
+    if (!c.sound) return; const a = c.at / F, z = (c.at + c.frames) / F, far = t < a ? a - t : t >= z ? t - z : 0;
+    low = Math.min(low, c.duck + (1 - c.duck) * Math.min(1, far / RAMP));
+    if (t >= a && t < z) now = { c, at: c.src / F + t - a, v: c.sound * Math.min(1, joined(i - 1) ? 1 : (t - a) / EDGE, joined(i) ? 1 : (z - t) / EDGE) }; else if (t < a) next ??= c;
+  });
+  song.volume = low; if (!P.voice || !(now || next)) { voice.pause(); return; }
+  const src = `/media/${P.id}/voice.m4a?v=${encodeURIComponent(loaded)}`; if (voice.getAttribute('src') !== src) voice.src = src;
+  if (now && playing) {
+    voice.volume = Math.min(1, Math.max(0, now.v));
+    const late = now.at - voice.currentTime;   // เหลื่อมนิดเดียวเร่งให้ทัน เหลื่อมมากค่อยกระโดด
+    if (!voice.seeking && Math.abs(late) > .2) voice.currentTime = now.at;
+    voice.playbackRate = Math.abs(late) < .015 ? 1 : 1 + Math.min(.08, Math.max(-.08, late * 2));
+    if (voice.paused) voice.play().catch(() => { });
+  } else {
+    voice.pause(); const to = now ? now.at : next.src / F;   // เตรียมไว้ก่อน ถึงคลิปแล้วเสียงออกทันที
+    if (!voice.seeking && Math.abs(voice.currentTime - to) > .01) voice.currentTime = to;
+  }
+}
 function loop() { if (song.paused) return; tick(); requestAnimationFrame(loop); }
-function stop() { $('#screen').classList.remove('playing'); song.pause(); vids.forEach(v => v.pause()); $('#play').textContent = 'เล่น'; }
+function stop() { $('#screen').classList.remove('playing'); song.pause(); voice.pause(); vids.forEach(v => v.pause()); $('#play').textContent = 'เล่น'; }
 function seek(t) { song.currentTime = t; prepared = -1; tick(true); }
 song.onseeked = () => tick(true);
 vids.forEach(v => v.onloadeddata = () => tick(true)); // กรอบเบลอต้องรู้ขนาดวิดีโอก่อน
@@ -285,16 +310,40 @@ function drawIdeas() {
   $('#ideas').replaceChildren(...ideas.map(x => {
     const about = P.ai_shots?.[x.shot]?.d || `นาทีที่ ${clockText(x.src / fps(), 0)}`;
     const n = el('button', { className: 'idea' + (x.shot === c.shot ? ' cur' : ''), title: about }, el('img', { src: thumb(x.src + c.frames / 2), alt: '' }), el('small', { textContent: (x.fit >= .7 ? '★ ' : '') + about }));
-    n.onclick = single(async () => { const { noblur, doblur, boxes, ...keep } = P.clips[sel], clips = [...P.clips]; clips[sel] = { ...keep, shot: x.shot, src: x.src }; await commit(clips); });
+    n.onclick = single(async () => { const { noblur, doblur, boxes, sound, duck, ...keep } = P.clips[sel], clips = [...P.clips]; clips[sel] = { ...keep, shot: x.shot, src: x.src }; await commit(clips); });
     return n;
   }), el('button', { textContent: 'ดูชุดอื่น', onclick: single(() => loadIdeas(true)) }), el('button', { className: 'quiet', textContent: 'ซ่อน', onclick: hideIdeas }));
 }
 $('#swap').onclick = single(() => { stop(); return loadIdeas(ideasFor === P.clips[sel].at + ':' + P.clips[sel].frames); });
+$('#sound').onclick = single(async () => {
+  stop(); const clips = [...P.clips], { sound, duck, ...c } = clips[sel];
+  if (!sound) await needVoice();
+  clips[sel] = sound ? c : { ...c, sound: 1, duck: .25 }; await commit(clips);
+});
+async function needVoice() {
+  if (P.voice) return; const pid = P.id;
+  toast('กำลังเตรียมเสียงจากวิดีโอ ทำแค่ครั้งแรก รอสักครู่'); await api(`p/${pid}/voice`, 'POST');
+  for (;;) {
+    await new Promise(r => setTimeout(r, 500)); if (P.id !== pid) throw Error('เปลี่ยนโปรเจกต์แล้ว');
+    const n = await api('p/' + pid); if (n.jobs.voice?.state === 'running') continue;
+    if (!n.voice) throw Error(n.jobs.voice?.error || 'เตรียมเสียงไม่สำเร็จ'); P.voice = true; $('#toast').hidden = true; return;
+  }
+}
+for (const [id, k] of [['#voicelevel', 'sound'], ['#ducklevel', 'duck']]) $(id).onchange = single(async e => { const clips = [...P.clips]; clips[sel] = { ...clips[sel], [k]: +e.target.value }; await commit(clips); });
+// บทพูดมักยาวกว่าหนึ่งคลิป: ให้คลิปถัดไปเล่นต่อจากเฟรมเดิมเลย ทั้งภาพและเสียง
+$('#longer').onclick = single(async () => {
+  stop(); const c = P.clips[sel], n = P.clips[sel + 1]; if (!n) throw Error('นี่คือคลิปสุดท้ายแล้ว');
+  const from = c.src + c.frames, s = P.shots.findLast(s => s.a <= from && from < s.z); if (!s || from + n.frames > P.video.duration * fps()) throw Error('ฉากในอนิเมะจบตรงนี้แล้ว เล่นต่อไม่ได้');
+  const clips = [...P.clips]; clips[sel + 1] = { at: n.at, frames: n.frames, shot: s.id, src: from, sound: c.sound, duck: c.duck };
+  for (let i = 0; i < clips.length; i++) if (i !== sel + 1 && clips[i].src < from + n.frames && from < clips[i].src + clips[i].frames) clips[i] = await askSwap(clips, i);   // ภาพเดียวกันที่อยู่ที่อื่น
+  sel++; await commit(clips);
+});
 $('#split').onclick = single(async () => {
   const c = P.clips[sel], F = fps(), a = range()[0], mid = c.at + c.frames / 2;
   const near = P.song.beats.map(t => Math.round((t - a) * F)).filter(f => f - c.at >= 5 && c.at + c.frames - f >= 5).sort((x, y) => Math.abs(x - mid) - Math.abs(y - mid))[0] ?? Math.round(mid);
   const n = near - c.at, clips = [...P.clips];
-  clips.splice(sel, 1, { ...c, frames: n }, { ...c, at: near, frames: c.frames - n, src: c.src + n });
+  const { boxes, noblur, doblur, sound, duck, ...bare } = c;
+  clips.splice(sel, 1, { ...c, frames: n }, { ...bare, at: near, frames: c.frames - n, src: c.src + n });
   clips[sel + 1] = await askSwap(clips, sel + 1); await commit(clips);
 });
 $('#merge').onclick = single(async () => {
@@ -361,7 +410,7 @@ $('#command').onsubmit = async e => {
     else if (r.options && r.replan) { P.options = (await api(`p/${P.id}/options`, 'PUT', { options: r.options })).options; fillOptions(); draw(); }
     action = r.action; $('#reply').textContent = r.reply; if (r.options) $('#say').value = '';
   })();
-  if (action && !(action === 'bluroff' && P.clips[sel].noblur)) $('#' + action).click();
+  if (action && !(action === 'bluroff' && P.clips[sel].noblur) && !(action === 'soundoff' && !P.clips[sel].sound) && !(action === 'sound' && P.clips[sel].sound)) $('#' + action.replace('soundoff', 'sound')).click();
 };
 // การหาซับอัตโนมัติในแต่ละคลิป: auto = ตามที่ตรวจเจอ, off = ปิด, on = มาจากงานเวอร์ชันเก่า
 let subs = null, subsKey = '';
@@ -440,7 +489,7 @@ function drawGallery() {
   $('#shots').replaceChildren(...P.shots.filter(s => !$('#unused').checked || !used[s.id]).map(s => {
     const off = P.banned.includes(s.id), short = s.z - s.a - 2 < c.frames;
     const pick = el('button', { className: `shot${s.id === c.shot ? ' cur' : ''}${short || off ? ' short' : ''}`, disabled: short || off, ariaLabel: `ฉากนาทีที่ ${clockText(s.a / fps(), 0)}` }, el('img', { loading: 'lazy', alt: '', src: thumb((s.a + s.z) / 2) }));
-    pick.onclick = single(async () => { const clips = [...P.clips]; const { noblur, doblur, boxes, ...keep } = c; clips[sel] = { ...keep, shot: s.id, src: Math.min(s.a + 2, s.z - c.frames) }; await commit(clips); $('#gallery').close(); });
+    pick.onclick = single(async () => { const clips = [...P.clips]; const { noblur, doblur, boxes, sound, duck, ...keep } = c; clips[sel] = { ...keep, shot: s.id, src: Math.min(s.a + 2, s.z - c.frames) }; await commit(clips); $('#gallery').close(); });
     const info = el('p', {}, el('span', { textContent: `${clockText(s.a / fps(), 0)} · ${((s.z - s.a) / fps()).toFixed(1)} วิ${used[s.id] ? ' · ใช้แล้ว' : ''}` }));
     if (off) info.append(el('button', { textContent: 'ใช้ได้อีก', onclick: single(async () => { await commit(P.clips, P.banned.filter(x => x !== s.id)); drawGallery(); }) }));
     const on = starred(s);

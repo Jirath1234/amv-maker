@@ -71,6 +71,7 @@ assert ys(command.run("เบลอซับบนด้วย", cmd("เบล�
 assert ys(command.run("เลิกเบลอ", both, P, 0)) == [] and ys(command.run("เลิกเบลอด้านบน", both, P, 0)) == [.78]
 ass = analyze.parse_lyrics("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:12.50,0:00:15.00,Default,,0,0,0,,{\\k20}夜空,に\\Nx\nDialogue: 1,0:00:12.50,0:00:15.00,Default,,0,0,0,,夜空,に\\Nx\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no")
 assert cmd("เบลอซับตลอด")[0]["blur_auto"] is False and cmd("เบลอเฉพาะที่มีซับ")[0]["blur_auto"] is True
+assert cmd("เปิดเสียงฉากนี้")[3] == "sound" and cmd("ปิดเสียงคลิปนี้")[3] == cmd("ไม่เอาเสียงฉากนี้")[3] == "soundoff"
 assert cmd("เบลอคลิปนี้")[3] == "addbox" and cmd("ไม่เบลอฉากนี้")[3] == "bluroff"
 assert ass == [{"t": 12.5, "end": 15.0, "text": "夜空,に x", "hook": False}], ass
 assert cmd("เน้นฉาก 1:20 ถึง 1:35")[0]["focus"] == [[80, 95]] and cmd("เน้นฉากนาทีที่ 2 เป็นพิเศษ")[0]["focus"] == [[120, 120.1]]
@@ -159,4 +160,36 @@ for have, want in ((rects(60), [(20, 30, 249, 34), (44, 30, 129, 58)]), (rects(1
     for (y0, x0, x1, y1), (t, l, r, b) in zip(have, want):
         assert 4 <= t - y0 <= 9 and 4 <= l - x0 <= 9 and 0 <= x1 - r <= 9 and 4 <= y1 - b <= 9, have
 assert not rects(6) and not rects(200)
+# เสียงฉาก: ตรงกับภาพ เพลงเบาลงเฉพาะช่วงนั้น และเลือกเสียงญี่ปุ่นจากไฟล์สองภาษา
+sr = 44100
+noise = np.random.default_rng(3).normal(0, .05, sr * 20).astype(np.float32)
+song20 = (np.sin(np.arange(sr * 20) * 2 * np.pi * 220 / sr) * .4).astype(np.float32)
+for name, y in (("ep", noise), ("eng", song20 * 0 + .001), ("s20", song20)):
+    subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "-", str(d / f"{name}.wav")], input=y.tobytes(), check=True)
+subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=20", "-i", str(d / "eng.wav"), "-i", str(d / "ep.wav"), "-map", "0", "-map", "1", "-map", "2",
+                "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn", "-c:a", "flac", str(d / "dual.mkv")], check=True)
+assert media.probe(d / "dual.mkv")["voice"] == 1
+media.make_voice(d / "dual.mkv", d / "s20.wav", d / "voice.m4a")
+line = [{"at": 0, "frames": 72, "src": 240, "shot": 0}, {"at": 72, "frames": 48, "src": 120, "shot": 0, "sound": 1, "duck": .25},
+        {"at": 120, "frames": 24, "src": 168, "shot": 0, "sound": 1, "duck": .25}, {"at": 144, "frames": 96, "src": 0, "shot": 0}]
+media.mix(d / "s20.wav", d / "voice.m4a", line, edit.Fraction(24), 2.0, d / "mix.wav")
+m = np.frombuffer(subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "mix.wav"), "-ac", "1", "-f", "f32le", "-"], capture_output=True).stdout, np.float32)
+assert len(m) == 10 * sr
+def tone(a, z):   # ความดังเพลงในช่วงนั้น
+    t = np.arange(int(a * sr), int(z * sr)); return 2 * abs(np.mean(m[t] * np.exp(-2j * np.pi * 220 * t / sr)))
+def lag_at(a, z, src):
+    x, y = m[int(a * sr):int(z * sr)], noise[int(src * sr):int((src + z - a) * sr)]
+    N = 2 ** 18; c = np.fft.irfft(np.fft.rfft(np.diff(x), N) * np.conj(np.fft.rfft(np.diff(y), N))); k = int(np.argmax(c)); return (k - N if k > N / 2 else k) / sr * 1000
+print("เพลงดัง", [round(float(tone(*r)), 3) for r in ((.5, 2.5), (3.2, 5.8), (6.5, 9.5))], "เสียงฉากเหลื่อม ms", round(lag_at(3.2, 4.9, 5.2), 2), round(lag_at(5.1, 5.9, 7.1), 2))
+assert abs(tone(.5, 2.5) - .4) < .02 and abs(tone(6.5, 9.5) - .4) < .02 and abs(tone(3.2, 5.8) - .1) < .02
+assert abs(lag_at(3.2, 4.9, 5.2)) < 12 and abs(lag_at(5.1, 5.9, 7.1)) < 12
+seam = np.abs(m[int(4.98 * sr):int(5.02 * sr)]).mean() / np.abs(m[int(4.5 * sr):int(4.9 * sr)]).mean()
+assert seam > .7, seam   # คลิปที่ต่อเนื่องกันเสียงไม่สะดุดตรงรอยต่อ
+# ไม่วนฉากเดิมถ้ายังมีฉากเหลือ
+g = np.random.default_rng(5)
+many = [{"id": i, "a": i * 100, "z": i * 100 + int(g.integers(24, 98)), "rank": float(g.random()), "sig": [float(x) for x in g.random(96) * 255]} for i in range(200)]
+for pace in edit.PACE:
+    q = {**P, "video": {**P["video"], "fps": "24"}, "shots": many, "lyrics": [], "banned": [], "openings": [], "ai_segs": [], "ai_shots": {}, "options": {**base, "pace": pace, "skips": []}}
+    ids = [c["shot"] for c in edit.make_edit(q, 1)]; assert len(ids) == len(set(ids)), (pace, len(ids), len(set(ids)))
+q["shots"] = many[:12]; got = edit.make_edit(q, 1); u, v = edit.song_range(q); print("ฉากน้อย", sum(c["frames"] for c in got), (v - u) * 24); assert abs(sum(c["frames"] for c in got) - (v - u) * 24) <= 1 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(got, got[1:]))   # ฉากน้อยเกินไปก็ยังเต็มเพลง
 print("ผ่านทั้งหมด")

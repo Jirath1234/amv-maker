@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import tempfile
+import wave
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
@@ -40,7 +41,8 @@ def _snap_fps(v):
 def probe(path):
     r = subprocess.run(**QUIET, args=[FFMPEG, "-hide_banner", "-nostdin", "-i", str(path)], stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    info = {"duration": 0.0, "video": None, "audio": False}
+    info = {"duration": 0.0, "video": None, "audio": False, "voice": 0}
+    tracks = 0
     m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
     if m:
         info["duration"] = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
@@ -49,6 +51,9 @@ def probe(path):
             continue
         if "Audio:" in line:
             info["audio"] = True
+            if re.search(r"\((jpn|ja)\)", line) and not info.get("jpn"):   # ไฟล์สองภาษา: เอาเสียงญี่ปุ่น
+                info["voice"], info["jpn"] = tracks, True
+            tracks += 1
         elif "Video:" in line and "attached pic" not in line and info["video"] is None:
             size = re.search(r"[ ,](\d{2,5})x(\d{2,5})", line)
             rate = re.search(r"([\d.]+) fps", line) or re.search(r"([\d.]+) tbr", line)
@@ -70,6 +75,79 @@ def read_mono(wav, sr=22050):
     if r.returncode or len(r.stdout) < sr * 4:
         raise MediaError("อ่านเสียงเพลงไม่ได้ หรือเพลงสั้นเกินไป")
     return np.frombuffer(r.stdout, np.float32)
+
+
+def _loud(y, sr=22050):
+    """ระดับเสียงของท่อนที่ดัง (RMS ทีละ 0.4 วินาที)"""
+    n = int(.4 * sr)
+    b = y[:len(y) // n * n].reshape(-1, n)
+    return float(np.percentile(np.sqrt((b ** 2).mean(1)), 90))
+
+
+def make_voice(src, song_wav, dst):
+    """เสียงจากอนิเมะทั้งตอน เวลาตรงกับภาพ ปรับความดังให้พอกับเพลงไว้แล้ว (พรีวิวและเรนเดอร์ใช้ไฟล์เดียวกัน)"""
+    info = probe(src)
+    if not info["audio"]:
+        raise MediaError("วิดีโอไฟล์นี้ไม่มีเสียง")
+    track = ["-map", f"0:a:{info['voice']}", "-vn"]
+    r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-i", str(src), *track, "-ac", "1", "-ar", "22050", "-f", "f32le", "-"],
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    y = np.frombuffer(r.stdout[:len(r.stdout) // 4 * 4], np.float32)
+    if len(y) < 22050:
+        raise MediaError("อ่านเสียงจากวิดีโอไม่ได้")
+    gain = min(8, max(.3, _loud(read_mono(song_wav)) / max(1e-4, _loud(y))))
+    _run(["-i", str(src), *track, "-ac", "2", "-af", f"aresample=44100:async=1:first_pts=0,volume={gain:.3f},alimiter=limit=0.9:level=false",
+          "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", str(dst)], "เตรียมเสียงจากวิดีโอ")
+
+
+RAMP, EDGE = .3, .08    # วินาทีที่เพลงค่อย ๆ เบาลง และขอบเสียงฉาก (หน้าเว็บใช้ค่าเดียวกัน)
+
+
+def mix(song_wav, voice, clips, fps, start, dst, sr=44100):
+    """ผสมเพลงกับเสียงฉากของคลิปที่เปิดเสียงไว้ เพลงเบาลงระหว่างนั้น"""
+    def pcm(path, a, n):
+        r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-ss", f"{a:.6f}", "-i", str(path), "-t", f"{n / sr + .1:.6f}", "-ac", "2",
+                                                 "-ar", str(sr), "-f", "f32le", "-"], stdin=subprocess.DEVNULL, capture_output=True)
+        y = np.frombuffer(r.stdout[:len(r.stdout) // 8 * 8], np.float32).reshape(-1, 2)[:n]
+        return np.pad(y, ((0, n - len(y)), (0, 0)))
+    at = lambda f: round(float(f / fps) * sr)
+    n = at(sum(c["frames"] for c in clips))
+    duck, voices = np.ones(n, np.float32), np.zeros((n, 2), np.float32)
+    k, e = int(RAMP * sr), int(EDGE * sr)
+    for i, c in enumerate(clips):
+        if not c.get("sound"):
+            continue
+        a, z = at(c["at"]), min(n, at(c["at"] + c["frames"]))
+        low = c["duck"]
+        shape = np.full(z - a, low, np.float32)
+        duck[a:z] = np.minimum(duck[a:z], shape)
+        down, up = np.linspace(1, low, k, dtype=np.float32), np.linspace(low, 1, k, dtype=np.float32)
+        lo, hi = max(0, a - k), min(n, z + k)
+        duck[lo:a] = np.minimum(duck[lo:a], down[k - (a - lo):])
+        duck[z:hi] = np.minimum(duck[z:hi], up[:hi - z])
+        y = pcm(voice, float(c["src"] / fps), z - a) * c["sound"]
+        m = min(e, (z - a) // 2)
+        if not joined(clips, i - 1):
+            y[:m] *= np.linspace(0, 1, m, dtype=np.float32)[:, None]
+        if not joined(clips, i):
+            y[len(y) - m:] *= np.linspace(1, 0, m, dtype=np.float32)[:, None]
+        voices[a:z] += y
+    out = pcm(song_wav, start, n) * duck[:, None] + voices
+    over = np.abs(out) > .9        # กันเสียงแตก
+    out[over] = np.sign(out[over]) * (.9 + .1 * np.tanh((np.abs(out[over]) - .9) / .1))
+    with wave.open(str(dst), "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(sr)
+        f.writeframes((out * 32767).astype("<i2").tobytes())
+
+
+def joined(clips, i):
+    """คลิปที่ i กับถัดไปเป็นเสียงต่อเนื่องกัน ไม่ต้องเฟดตรงรอยต่อ"""
+    if not 0 <= i < len(clips) - 1:
+        return False
+    a, b = clips[i], clips[i + 1]
+    return bool(a.get("sound") and b.get("sound") and a["src"] + a["frames"] == b["src"])
 
 
 def scan_video(src, proxy, fps, duration, progress):
