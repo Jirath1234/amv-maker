@@ -295,3 +295,55 @@ def match(client, song_name, segs, shots, info, oped, translation, fps, progress
         start += size
         progress(min(1, start / len(segs)))
     return [{**s, **out.get(k, {"meaning": "", "moods": [], "picks": []})} for k, s in enumerate(segs)]
+
+
+# ---------- 3) ฟังหาบทพูดที่ควรเปิดเสียง ----------
+HEAR = """The audio is one part of an anime episode. An editor is making a music video of it and wants to let a few lines of original dialogue be heard over the lowered music.
+Listen to all of it and pick up to 8 moments whose own sound gives the video its emotional peak: a confession, a farewell, a scream, a vow, a decisive or iconic line, a meaningful sob or silence broken by a word.
+Skip opening/ending songs, narration, previews of the next episode, sponsor messages, small talk, and moments drowned by loud music.
+For each moment return:
+- start, end: when the line starts and ends in this audio, as MM:SS.s. The whole sentence must fit, 2 to 14 seconds
+- quote: the words as spoken, in the original language
+- thai: Thai translation
+- why: in Thai, at most 15 words, why it suits this song
+- k: the number of the song segment where it should play. Prefer instrumental segments, the quiet part before a chorus, or the climax. Avoid covering sung lines, and do not give two moments the same segment
+- score: 1-10
+SONG SEGMENTS: number|start|seconds|energy 0-10|chorus?|lyrics
+"""
+HEAR_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["start", "end", "quote", "thai", "why", "k", "score"], "properties": {
+    **{k: {"type": "STRING"} for k in ("start", "end", "quote", "thai", "why")}, "k": {"type": "INTEGER"}, "score": {"type": "INTEGER"}}}}
+PART = 1800   # ส่งเสียงทีละไม่เกิน 30 นาที
+
+
+def seconds(text):
+    m = re.fullmatch(r"(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)", str(text).strip())
+    return int(m[1] or 0) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+
+
+def hear(client, clip, duration, segs, translation, progress):
+    """clip(เริ่ม, ยาว) คืนไฟล์ MP3 ของช่วงนั้น คืนบทพูดที่น่าเปิดเสียง เรียงจากเด่นสุด"""
+    text = HEAR + "\n".join(f"{k}|{int(s['t'] // 60)}:{int(s['t'] % 60):02d}|{s['end'] - s['t']:.1f}|{s['energy']}|{'yes' if s['hook'] else ''}|{s['text'] or '(instrumental)'}"
+                            for k, s in enumerate(segs))
+    if translation:
+        text += f"\n\nTRANSLATION of the song\n{translation[:8000]}"
+    out, blocked, n = [], 0, max(1, int(np.ceil(duration / PART)))
+    for i in range(n):
+        a = i * PART
+        long = min(PART, duration - a)
+        try:
+            rows = client.ask("think", [{"text": text}, {"inlineData": {"mimeType": "audio/mp3", "data": base64.b64encode(clip(a, long)).decode()}}], HEAR_SCHEMA)
+        except Blocked:
+            rows, blocked = [], blocked + 1
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict):
+                continue
+            x, z = seconds(r.get("start")), seconds(r.get("end"))
+            if x is None or z is None or not 0 <= x < z <= long + 1 or z - x > 25:
+                continue
+            k = r.get("k") if r.get("k") in range(len(segs)) else 0
+            out.append({"start": a + x, "end": a + z, "at": segs[k]["t"], "score": min(10, max(1, int(r.get("score") or 5))),
+                        **{f: str(r.get(f, ""))[:300] for f in ("quote", "thai", "why")}})
+        progress((i + 1) / n)
+    if blocked == n:
+        raise AIError("Gemini ไม่ยอมวิเคราะห์เสียงของตอนนี้ (อาจโดนตัวกรอง) ยังเลือกเปิดเสียงเองได้ตามปกติ")
+    return sorted(out, key=lambda r: -r["score"])

@@ -10,6 +10,11 @@ log, trouble = [], []   # trouble: รายการปัญหาที่จ
 def reply(body):
     parts = body["contents"][0]["parts"]
     text = parts[0]["text"]
+    if len(parts) > 1 and parts[1]["inlineData"]["mimeType"] == "audio/mp3":
+        row = {"quote": "さよなら", "thai": "ลาก่อน", "why": "เข้ากับท่อนนี้"}
+        return [{**row, "start": "00:20.4", "end": "00:26.2", "k": 3, "score": 9}, {**row, "start": "00:22.0", "end": "00:25.0", "k": 4, "score": 5},   # ซ้อนกับอันแรก
+                {**row, "start": "00:50", "end": "00:53.5", "k": 2, "score": 10}, {**row, "start": "xx", "end": "00:05", "k": 0, "score": 9},
+                {**row, "start": "99:00", "end": "99:05", "k": 0, "score": 9}]
     if len(parts) > 1:
         ids = [int(x) for x in text.rsplit(": ", 1)[1].split(", ")]
         return [{"id": i, "d": f"ฉากจำลอง {i}", "moods": ["sad" if i % 2 else "happy"], "credit": i == 0, "weird": False} for i in ids]

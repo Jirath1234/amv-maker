@@ -170,6 +170,21 @@ def find_song(song_y, video_y):
     return [[round(float(x), 1), round(float(z), 1)] for x, z in out]
 
 
+def snap_speech(y, start, end):
+    """AI บอกเวลาคลาดได้ราวครึ่งวินาที: ขยับขอบไปจุดที่เสียงเงียบสุดแถวนั้น จะได้ไม่ตัดกลางคำ"""
+    n = SR // 50
+    def quiet(lo, hi):
+        lo, hi = max(0, lo), max(0, hi)
+        b = y[int(lo * SR):int(hi * SR)]
+        b = b[:len(b) // n * n].reshape(-1, n)
+        if len(b) < 10:
+            return None
+        rms = np.convolve(np.sqrt((b ** 2).mean(1)), np.ones(6) / 6, "valid")
+        return lo + (int(np.argmin(rms)) + 3) / 50
+    a, z = quiet(start - 1, start + .25), quiet(end - .25, end + 1)
+    return round(start if a is None else a, 2), round(end if z is None else z, 2)
+
+
 # ---------- เนื้อเพลง ----------
 def decode_text(raw):
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):

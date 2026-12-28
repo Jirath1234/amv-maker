@@ -71,6 +71,7 @@ assert ys(command.run("เบลอซับบนด้วย", cmd("เบล�
 assert ys(command.run("เลิกเบลอ", both, P, 0)) == [] and ys(command.run("เลิกเบลอด้านบน", both, P, 0)) == [.78]
 ass = analyze.parse_lyrics("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:12.50,0:00:15.00,Default,,0,0,0,,{\\k20}夜空,に\\Nx\nDialogue: 1,0:00:12.50,0:00:15.00,Default,,0,0,0,,夜空,に\\Nx\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no")
 assert cmd("เบลอซับตลอด")[0]["blur_auto"] is False and cmd("เบลอเฉพาะที่มีซับ")[0]["blur_auto"] is True
+assert cmd("แนะนำฉากที่ควรเปิดเสียง")[3] == cmd("เปิดเสียงฉากไคลแมกซ์")[3] == "hearopen"
 assert cmd("เปิดเสียงฉากนี้")[3] == "sound" and cmd("ปิดเสียงคลิปนี้")[3] == cmd("ไม่เอาเสียงฉากนี้")[3] == "soundoff"
 assert cmd("เบลอคลิปนี้")[3] == "addbox" and cmd("ไม่เบลอฉากนี้")[3] == "bluroff"
 assert ass == [{"t": 12.5, "end": 15.0, "text": "夜空,に x", "hook": False}], ass

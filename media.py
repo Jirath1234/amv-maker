@@ -100,6 +100,15 @@ def make_voice(src, song_wav, dst):
           "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", str(dst)], "เตรียมเสียงจากวิดีโอ")
 
 
+def speech_mp3(voice, start, length):
+    """เสียงช่วงหนึ่งแบบย่อเล็ก (พอฟังรู้เรื่อง) สำหรับส่งให้ AI"""
+    r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-ss", f"{start:.3f}", "-i", str(voice), "-t", f"{length:.3f}", "-ac", "1", "-ar", "16000",
+                                             "-c:a", "libmp3lame", "-b:a", "32k", "-f", "mp3", "-"], stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode or not r.stdout:
+        raise MediaError("ย่อเสียงสำหรับส่งให้ AI ไม่สำเร็จ")
+    return r.stdout
+
+
 RAMP, EDGE = .3, .08    # วินาทีที่เพลงค่อย ๆ เบาลง และขอบเสียงฉาก (หน้าเว็บใช้ค่าเดียวกัน)
 
 

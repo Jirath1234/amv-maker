@@ -108,9 +108,13 @@ async function poll() {
   while (token === polling) {
     let n; try { n = await api('p/' + pid); } catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 3000)); continue; }
     if (token !== polling) return;
-    const was = P.jobs; P.jobs = n.jobs; P.output = n.output; for (const k of ['ai_shots', 'ai_segs', 'ai_stale', 'translation', 'oped']) P[k] = n[k];
+    const was = P.jobs; P.jobs = n.jobs; P.output = n.output; for (const k of ['ai_shots', 'ai_segs', 'ai_stale', 'translation', 'oped', 'ai_moments', 'voice']) P[k] = n[k];
     if ((!P.shots && n.shots) || (!P.song && n.song)) { P.shots = n.shots; P.song = n.song; P.video = n.video; draw(); }
     if (was.render?.state === 'running' && n.jobs.render?.state === 'error') toast(n.jobs.render.error);
+    if (was.hear?.state === 'running' && n.jobs.hear?.state !== 'running') {
+      if (n.jobs.hear?.state !== 'done') toast(n.jobs.hear?.error || 'AI หยุดทำงาน กดเริ่มอีกครั้งได้');
+      else if (!$('#hear').open) toast(n.ai_moments.length ? `AI เจอบทพูดที่ควรเปิดเสียง ${n.ai_moments.length} จุด กด "หาฉากที่ควรเปิดเสียง" เพื่อดู` : 'AI ไม่เจอบทพูดที่เด่นพอ');
+    }
     if (was.ai?.state === 'running' && n.jobs.ai?.state !== 'running') { toast(n.jobs.ai?.state === 'done' ? 'AI ดูฉากเสร็จแล้ว กด "จัดฉาก" เพื่อใช้ผลที่ได้' : n.jobs.ai?.error || 'AI หยุดทำงาน กดเริ่มอีกครั้งได้'); if (P.clips.length) drawInspector(); }
     drawFiles(); drawJob(); drawHint(); if (was.subs?.state === 'running' && n.jobs.subs?.state !== 'running') { subsKey = ''; loadSubs(); } else drawBlurHint();
     if (!Object.values(P.jobs).some(j => j.state === 'running')) return;
@@ -208,9 +212,9 @@ function drawInspector() {
   const r = $('#slip'); r.min = s.a; r.max = Math.max(s.a, s.z - c.frames); r.value = c.src; r.disabled = +r.max <= +r.min;
 }
 function drawJob() {
-  const j = P.jobs.render, on = j?.state === 'running', think = P.jobs.ai?.state === 'running' && P.jobs.ai;
+  const j = P.jobs.render, on = j?.state === 'running', think = [P.jobs.ai, P.jobs.hear].find(x => x?.state === 'running');
   $('#job').hidden = !on && !think; $('#render').disabled = on;
-  if (think && !on) { $('#jobtext').textContent = think.note || `AI กำลัง${think.progress < .75 ? 'ดูฉาก' : 'จับคู่ฉากกับเพลง'} ${Math.round(think.progress * 100)}%`; $('#jobbar').value = think.progress; }
+  if (think && !on) { $('#jobtext').textContent = think.note || `AI กำลัง${think === P.jobs.hear ? 'ฟังเสียงทั้งตอน' : think.progress < .75 ? 'ดูฉาก' : 'จับคู่ฉากกับเพลง'} ${Math.round(think.progress * 100)}%`; $('#jobbar').value = think.progress; }
   if (on) { $('#jobtext').textContent = `กำลังเรนเดอร์ ${Math.round(j.progress * 100)}%`; $('#jobbar').value = j.progress; }
   $('#done').hidden = on || !P.output;
   if (P.output) { $('#donetext').textContent = `วิดีโอพร้อมแล้ว · ${P.output.height}p · ${(P.output.size / 1e6).toFixed(0)} MB · เรนเดอร์เมื่อ ${new Date(P.output.at * 1000).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`; $('#download').href = `/api/p/${P.id}/download`; }
@@ -503,7 +507,7 @@ $('#closegallery').onclick = () => $('#gallery').close();
 
 // ---------- เรนเดอร์และคีย์ลัด ----------
 $('#render').onclick = single(async () => { stop(); await api(`p/${P.id}/render`, 'POST', { height: +$('#height').value }); poll(); });
-$('#cancel').onclick = guard(() => api(`p/${P.id}/cancel/${P.jobs.render?.state === 'running' ? 'render' : 'ai'}`, 'POST'));
+$('#cancel').onclick = guard(() => api(`p/${P.id}/cancel/${P.jobs.render?.state === 'running' ? 'render' : P.jobs.ai?.state === 'running' ? 'ai' : 'hear'}`, 'POST'));
 document.onkeydown = e => {
   if (e.target.matches('input:not([type=range],[type=radio],[type=checkbox]),select') || $('#gallery').open || document.querySelector('dialog[open]') || !P?.clips.length) return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) $('#play').click(); }
@@ -516,6 +520,7 @@ document.onkeyup = e => { if (e.code === 'Space' && e.target.matches('button') &
 // ---------- AI ----------
 let hasKey = false;
 function drawAI() {
+  drawMoments();
   const on = P.jobs.ai?.state === 'running', done = P.ai_segs?.length;
   $('#aiopen').textContent = on ? 'AI กำลังทำงาน' : done ? 'ให้ AI ดูใหม่' : 'ให้ AI ช่วยดู';
   $('#aihint').textContent = !done ? 'ใช้ Gemini แบบฟรีได้ ต้องมี key ของตัวเอง' : P.ai_stale ? 'เนื้อเพลงหรือคำแปลเปลี่ยนแล้ว ให้ AI ดูใหม่จะตรงขึ้น' : 'AI ดูแล้ว กดจัดฉากใหม่เพื่อใช้ผล';
@@ -528,6 +533,54 @@ $('#aiclose').onclick = () => $('#ai').close();
 $('#keysave').onclick = single(async () => { hasKey = (await api('key', 'PUT', { key: $('#key').value })).has; $('#key').value = ''; drawAI(); toast('บันทึก key แล้ว'); });
 $('#keydrop').onclick = single(async () => { if (!confirm('ลบ key ออกจากเครื่องนี้ไหม?')) return; hasKey = (await api('key', 'DELETE')).has; drawAI(); });
 $('#aigo').onclick = single(async () => { await api(`p/${P.id}/ai`, 'POST', { translation: $('#translation').value }); $('#ai').close(); poll(); });
+
+// ---------- บทพูดที่ควรเปิดเสียง ----------
+let sample = null, momentsKey = '';
+const hush = () => { sample?.pause(); sample = null; $('#moments .on')?.classList.remove('on'); };
+function drawMoments() {
+  const on = P.jobs.hear?.state === 'running', list = P.ai_moments;
+  $('#heargo').textContent = list ? 'ให้ AI ฟังใหม่' : 'ให้ AI ฟังทั้งตอน'; $('#heargo').disabled = on || !hasKey || !ready();
+  $('#hearnote').textContent = on ? P.jobs.hear.note || `กำลังฟัง ${Math.round(P.jobs.hear.progress * 100)}%` : !hasKey ? 'ใส่ key ของ Gemini ที่ปุ่ม "ให้ AI ช่วยดู" ก่อน' : !ready() ? 'รอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน' : list && !list.length ? 'ไม่เจอบทพูดที่เด่นพอ ลองให้ฟังใหม่ หรือเปิดเสียงคลิปเองได้' : list && !P.clips.length ? 'กดจัดฉากก่อน แล้วค่อยใส่บทพูด' : '';
+  const key = P.id + JSON.stringify(list) + P.clips.length + P.options.lyric_offset + P.options.start; if (key === momentsKey) return; momentsKey = key; hush();
+  $('#moments').replaceChildren(...(list || []).map(m => {
+    const [a, b] = range(), at = Math.min(b, Math.max(a, m.at + P.options.lyric_offset)), small = el('small');
+    const time = () => { small.textContent = `นาทีที่ ${clockText(m.start, 1)} ยาว ${(m.end - m.start).toFixed(1)} วินาที · ${m.why}`; }; time();
+    const nudge = (k, d, label, title) => el('button', { textContent: label, title, className: 'quiet', onclick: () => { const v = Math.round((m[k] + d) * 100) / 100; if (v < 0 || v > P.video.duration || (k === 'start' ? m.end - v : v - m.start) < 1) return; m[k] = v; time(); listen(m, play); } });
+    const play = el('button', { textContent: 'ฟัง', onclick: () => listen(m, play) });
+    return el('li', {}, el('img', { alt: '', src: thumb((m.start + m.end) / 2 * fps()) }), el('div', {}, el('p', { className: 'quote', textContent: m.quote }), el('p', { textContent: m.thai }), small,
+      el('div', { className: 'row' }, play, el('button', { textContent: `ใส่ที่ ${clockText(at - a, 0)} ตามที่แนะนำ`, disabled: !P.clips.length, onclick: single(() => placeMoment(m, nearestClip(at - a))) }), el('button', { textContent: `ใส่ที่คลิปที่เลือกอยู่`, disabled: !P.clips.length, onclick: single(() => placeMoment(m, sel)) })),
+      el('div', { className: 'row' }, nudge('start', -.3, 'เริ่มเร็วขึ้น', 'ถ้าต้นประโยคขาด'), nudge('start', .3, 'เริ่มช้าลง', 'ถ้าติดเสียงก่อนหน้า'), nudge('end', -.3, 'จบเร็วขึ้น', 'ถ้าติดเสียงถัดไป'), nudge('end', .3, 'จบช้าลง', 'ถ้าท้ายประโยคขาด'))));
+  }));
+}
+const nearestClip = t => P.clips.reduce((best, c, i) => Math.abs(c.at / fps() - t) < Math.abs(P.clips[best].at / fps() - t) ? i : best, 0);
+function listen(m, button) {
+  const again = button.classList.contains('on') && sample && !sample.paused && sample.from === m.start && sample.to === m.end; hush(); if (again) return;
+  const s = sample = new Audio(`/media/${P.id}/voice.m4a?v=${encodeURIComponent(P.files.video + P.files.song)}`); s.from = m.start; s.to = m.end; s.currentTime = m.start; button.classList.add('on');
+  s.ontimeupdate = () => { if (s.currentTime >= m.end) { s.pause(); if (sample === s) hush(); } }; s.play().catch(() => toast('เปิดเสียงไม่ได้'));
+}
+// วางบทพูดต่อเนื่องทั้งภาพและเสียง เริ่มที่คลิปที่ i กินกี่คลิปก็ได้จนจบประโยค
+async function placeMoment(m, i) {
+  hush(); stop(); const F = fps(), from = Math.round(m.start * F), need = Math.ceil((m.end - m.start) * F), clips = [...P.clips];
+  while (i > 0 && total() - clips[i].at < need) i--;
+  if (total() - clips[i].at < need) throw Error('เพลงช่วงที่เลือกสั้นกว่าบทพูดนี้');
+  const first = i; let got = 0;
+  for (; got < need; i++) {
+    const c = clips[i], src = from + got, s = P.shots.findLast(s => s.a <= src && src < s.z); let n = c.frames;
+    if (!s) throw Error('ภาพบางช่วงของบทพูดนี้มืดหรือนิ่งจนใช้ไม่ได้ ลองกดเริ่มเร็วขึ้นหรือช้าลง');
+    if (got + n - need > 1.2 * F) {   // บทจบกลางคลิป: ที่เหลือคืนให้ฉากเดิม ตัดตรงบีต
+      const low = c.at + need - got, a = range()[0], cut = P.song.beats.map(t => Math.round((t - a) * F)).find(f => f >= low && c.at + c.frames - f >= .8 * F) ?? low;
+      n = cut - c.at; const { sound, duck, ...rest } = c; clips.splice(i + 1, 0, { ...rest, at: cut, frames: c.frames - n, src: c.src + n });
+    }
+    clips[i] = { at: c.at, frames: n, shot: s.id, src, sound: 1, duck: .25 }; got += n;
+  }
+  if (from + got > P.video.duration * F) throw Error('บทพูดนี้อยู่ท้ายวิดีโอเกินไป');
+  for (let k = 0; k < clips.length; k++) if ((k < first || k >= i) && clips[k].src < from + got && from < clips[k].src + clips[k].frames) clips[k] = await askSwap(clips, k);   // ภาพเดียวกันที่อยู่ที่อื่น
+  sel = first; await commit(clips); $('#hear').close(); $('#clips .sel')?.scrollIntoView({ inline: 'center', block: 'nearest' }); toast('ใส่บทพูดแล้ว กดเล่นฟังได้เลย ถ้าไม่ชอบกดย้อนกลับ');
+}
+$('#hearopen').onclick = guard(async () => { stop(); hasKey = (await api('key')).has; drawAI(); $('#hear').showModal(); });
+$('#hearclose').onclick = () => $('#hear').close();
+$('#hear').onclose = hush;
+$('#heargo').onclick = single(async () => { hush(); await api(`p/${P.id}/hear`, 'POST'); poll(); });
 
 // ---------- เคาะเวลาเนื้อเพลง ----------
 let tapRows = [], tapAt = 0, tapKey = '';

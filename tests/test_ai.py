@@ -113,6 +113,25 @@ print("พบเพลงในอนิเมะที่", found)
 assert len(found) == 1 and abs(found[0][0] - 60) < 2 and abs(found[0][1] - 150) < 8
 assert analyze.find_song(tune(3, 200), ep) == []
 
+# ---- บทพูดที่ควรเปิดเสียง ----
+fake.trouble[:] = ["minute"]
+parts = []
+got = ai.hear(ai.Client(KEY, lambda: False, lambda t: None), lambda a, n: parts.append((a, n)) or b"mp3", 2400, segs, "", lambda x: None)
+assert parts == [(0, 1800), (1800, 600)] and [m["score"] for m in got] == [10, 10, 9, 9, 5, 5]
+assert got[0]["start"] in (50, 1850) and all(m["at"] in [s["t"] for s in segs] for m in got)
+fake.trouble[:] = ["block"]
+try:
+    ai.hear(ai.Client(KEY, lambda: False, lambda t: None), lambda a, n: b"", 60, segs, "", lambda x: None)
+    raise SystemExit("โดนบล็อกต้องแจ้ง")
+except ai.AIError:
+    pass
+talk = r.normal(0, .01, 10 * sr).astype(np.float32)
+for a, z in ((1, 2.6), (3, 6), (6.6, 9)):      # สามประโยค เว้นวรรคสั้น ๆ
+    talk[int(a * sr):int(z * sr)] += r.normal(0, .2, int(z * sr) - int(a * sr)).astype(np.float32)
+a, z = analyze.snap_speech(talk, 3.2, 5.8)
+print("ขอบบทพูด", a, z)
+assert 2.6 <= a <= 3 and 6 <= z <= 6.6
+
 # ---- เลขบนแผ่นภาพ ----
 sheet = ai.make_sheet(shots[:15], np.zeros((15, 2, 135, 240, 3), np.uint8))
 assert sheet.shape == (5 * 141, 3 * 490, 3) and (sheet == (255, 230, 0)).all(-1).any()

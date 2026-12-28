@@ -36,7 +36,7 @@ VIDEO_EXT = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".
 SONG_EXT = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mp4", ".webm"}
 DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": [], "blur_auto": True}
 
-AI_FIELDS = {"openings": None, "ai_shots": {}, "ai_segs": [], "ai_key": "", "translation": ""}
+AI_FIELDS = {"openings": None, "ai_shots": {}, "ai_segs": [], "ai_moments": None, "ai_key": "", "translation": ""}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
@@ -192,7 +192,7 @@ def upload(pid, kind):
         abort(404)
     if ext not in (VIDEO_EXT if kind == "video" else SONG_EXT):
         return fail(f"ไม่รองรับไฟล์ {ext or 'ที่ไม่มีนามสกุล'}")
-    if running(pid, kind) or running(pid, "render") or running(pid, "ai") or running(pid, "voice") or (kind == "video" and running(pid, "subs")):
+    if running(pid, kind) or running(pid, "render") or running(pid, "ai") or running(pid, "hear") or running(pid, "voice") or (kind == "video" and running(pid, "subs")):
         return fail("ไฟล์เดิมกำลังถูกใช้งานอยู่ รอสักครู่แล้วลองใหม่", 409)
     size = request.content_length or 0
     if shutil.disk_usage(d).free < size * 1.2 + 5e8:
@@ -216,7 +216,7 @@ def upload(pid, kind):
         tmp.unlink(missing_ok=True)
     (d / "voice.m4a").unlink(missing_ok=True)
     p = load(pid)
-    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": []}
+    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": [], "ai_moments": None}
     if kind == "video":
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         (d / "thumbs").mkdir()
@@ -321,6 +321,43 @@ def ai_start(pid):
     save(pid, translation=str(request.get_json().get("translation", "")).strip()[:8000])
     start_job(pid, "ai", lambda job: ask_ai(pid, key, job))
     return jsonify(ok=True)
+
+
+@app.post("/api/p/<pid>/hear")
+def hear_start(pid):
+    key = ai.get_key()
+    if not key:
+        return fail("ใส่ key ของ Gemini ก่อน")
+    if not ready(load(pid)):
+        return fail("ต้องรอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน", 409)
+    if running(pid, "hear"):
+        return fail("AI กำลังฟังอยู่แล้ว", 409)
+    start_job(pid, "hear", lambda job: ask_moments(pid, key, job))
+    return jsonify(ok=True)
+
+
+def ask_moments(pid, key, job):
+    """ให้ AI ฟังเสียงทั้งตอน หาบทพูดที่ควรเปิดเสียง"""
+    client = ai.Client(key, lambda: job["cancel"], lambda text: job.update(note=text))   # ตรวจ key ก่อนทำงานหนัก
+    while running(pid, "voice"):
+        time.sleep(.3)
+    path = folder(pid) / "voice.m4a"
+    if not path.exists():
+        make_voice(pid)
+    job.update(progress=.2)
+    bad = [*openings(pid), *load(pid)["options"]["skips"]]
+    p = load(pid)
+    long = p["video"]["duration"]
+    found = ai.hear(client, lambda a, n: media.speech_mp3(path, a, n), long, ai.segments(p["song"], p["lyrics"]), p["translation"],
+                    lambda x: job.update(progress=.2 + .75 * x))
+    y, out = media.read_mono(path), []
+    for m in found:
+        a, z = analyze.snap_speech(y, m["start"], m["end"])
+        z = min(z, long)
+        # ตัดบทพูดใน OP/ED ช่วงที่ไม่เอา และอันที่ซ้อนกับอันที่เด่นกว่า
+        if z - a >= 1 and not any(a < v and u < z for u, v in [*bad, *((o["start"], o["end"]) for o in out)]):
+            out.append({**m, "start": a, "end": z})
+    save(pid, ai_moments=out[:8])
 
 
 def ask_ai(pid, key, job):

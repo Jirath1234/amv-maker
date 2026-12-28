@@ -47,6 +47,8 @@ def run(text, o, p, clip):
     fps = float(fps_a) / float(fps_b or 1)
     byid = {x["id"]: x for x in p["shots"]}
 
+    if "เสียง" in s and re.search(r"แนะนำ|เสนอ|หาฉาก|ไคล|สำคัญ", s):
+        return o, "เปิดหน้าให้ AI หาบทพูดที่ควรเปิดเสียงแล้ว", False, "hearopen"
     if "เสียง" in s and re.search(r"เปิด|ปิด|เอา|ใส่|ขอ", s):
         if re.search(r"ปิด|ไม่เอา|เอา.*ออก", s.replace("เปิด", "")):
             return o, "ปิดเสียงฉากของคลิปที่เลือกแล้ว", False, "soundoff"
