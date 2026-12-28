@@ -193,4 +193,31 @@ for pace in edit.PACE:
     q = {**P, "video": {**P["video"], "fps": "24"}, "shots": many, "lyrics": [], "banned": [], "openings": [], "ai_segs": [], "ai_shots": {}, "options": {**base, "pace": pace, "skips": []}}
     ids = [c["shot"] for c in edit.make_edit(q, 1)]; assert len(ids) == len(set(ids)), (pace, len(ids), len(set(ids)))
 q["shots"] = many[:12]; got = edit.make_edit(q, 1); u, v = edit.song_range(q); print("ฉากน้อย", sum(c["frames"] for c in got), (v - u) * 24); assert abs(sum(c["frames"] for c in got) - (v - u) * 24) <= 1 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(got, got[1:]))   # ฉากน้อยเกินไปก็ยังเต็มเพลง
+# เดินหน้าตามต้นฉบับ: story ห้ามย้อน, loose ย้อนได้ครั้งเดียวและต้องอยู่ก่อนพีค
+ep = [{"id": i, "a": i * 84, "z": i * 84 + 82, "rank": float(g.random()), "sig": [float(x) for x in g.random(96) * 255]} for i in range(380)]
+hot = [.35] * 480
+for u in range(300, 360): hot[u] = .95
+tune4 = {"duration": 240, "bpm": 120, "downbeat": 0, "beats": [i * .5 for i in range(480)], "onsets": [i * .25 for i in range(960)], "energy": hot}
+words = [{"t": 10. + 6 * i, "end": 14. + 6 * i, "text": f"w{i}", "hook": 150 <= 10 + 6 * i < 180} for i in range(36)]
+for order, pace in (("story", "normal"), ("loose", "normal"), ("loose", "slow"), ("loose", "fast")):
+    for seed in range(3):
+        q = {**P, "video": {**P["video"], "fps": "24"}, "shots": ep, "song": tune4, "lyrics": words, "banned": [], "openings": [], "ai_segs": [], "ai_shots": {}, "options": {**base, "start": 0, "end": 0, "lyric_offset": 0, "pace": pace, "order": order, "skips": []}}
+        c = edit.make_edit(q, seed)
+        assert sum(x["frames"] for x in c) == 240 * 24 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(c, c[1:])) and len({x["shot"] for x in c}) == len(c)
+        turns = [y["at"] / 24 for x, y in zip(c, c[1:]) if y["src"] < x["src"]]
+        far = sum(y["src"] - x["src"] > 60 * 24 for x, y in zip(c, c[1:]))
+        assert (not turns if order == "story" else len(turns) == 1 and 140 < turns[0] < 149), (order, turns)
+        assert far <= len(c) * .2, (far, len(c))
+        assert all(min(abs(l["t"] - x["at"] / 24) for x in c) < .12 for l in words), [l["t"] for l in words if min(abs(l["t"] - x["at"] / 24) for x in c) >= .12]
+print("เดินตามเรื่อง", len(c), "คลิป ย้อนที่", turns, "ข้ามไกล", far)
+i = len(c) // 2; n = edit.suggest(q, c, i, count=3)
+near = [ep[x["shot"]]["a"] for x in n]; assert all(c[i - 1]["src"] - 60 * 24 < x < c[i + 1]["src"] + 60 * 24 for x in near), near
+# ภาพจางเข้าหากัน: จอดำ -> จอขาว ค่อย ๆ สว่าง และจำนวนเฟรมไม่เปลี่ยน
+subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=320x180:r=24:d=4", "-f", "lavfi", "-i", "color=white:s=320x180:r=24:d=4", "-filter_complex", "concat=n=2", str(d / "bw.mp4")], check=True)
+two = {**q, "shots": [{"id": 0, "a": 0, "z": 96}, {"id": 1, "a": 96, "z": 192}]}
+for src in (40, 46):       # หางพอ / หางหมดกลางทาง
+    line = [{"at": 0, "frames": 48, "src": src, "shot": 0}, {"at": 48, "frames": 48, "src": 110, "shot": 1, "fade": 12}]
+    media.render(d / "bw.mp4", d / "s20.wav", d / "bwout.mp4", {**sv, "w": 320, "h": 180, "fps": "24"}, line, 0, 180, lambda x: None, lambda: False, None, None, edit.fades(two, line))
+    raw = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "bwout.mp4"), "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+    lum = list(raw); assert len(lum) == 96 and max(lum[:48]) < 20 and all(x < y for x, y in zip(lum[47:59], lum[48:60])) and min(lum[61:70]) > 230, lum[44:64]
 print("ผ่านทั้งหมด")

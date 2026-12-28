@@ -72,6 +72,11 @@ def matched(q, clips):
 
 
 smart = {**p, "ai_shots": info, "ai_segs": segs}
+told = edit.make_edit(smart, 1)
+gain = matched(smart, told), matched(smart, edit.make_edit(p, 1))
+print("แบบเดินตามเรื่อง ฉากที่ AI เลือก ใช้ผล/ไม่ใช้", gain)
+assert gain[0] > gain[1] + .1 and sum(b["src"] < a["src"] for a, b in zip(told, told[1:])) <= 1
+p["options"]["order"] = smart["options"]["order"] = "mix"
 plain, best = edit.make_edit(p, 1), edit.make_edit(smart, 1)
 print(f"ฉากที่ AI เลือก: ไม่ใช้ผล {matched(smart, plain):.0%}  ใช้ผล {matched(smart, best):.0%}")
 assert matched(smart, best) > .8 > matched(smart, plain) + .3

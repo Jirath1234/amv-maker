@@ -203,6 +203,7 @@ function drawInspector() {
   $('#clipinfo').textContent = `${(c.frames / fps()).toFixed(2)} วินาที · มาจากนาทีที่ ${clockText(c.src / fps(), 0)} ในอนิเมะ`;
   $('#merge').disabled = sel === P.clips.length - 1; $('#split').disabled = c.frames < 12;
   $('#sound').textContent = c.sound ? 'ปิดเสียงฉากนี้' : 'เปิดเสียงฉากนี้'; $('#levels').hidden = !c.sound; if (c.sound) { $('#voicelevel').value = c.sound; $('#ducklevel').value = c.duck; }
+  $('#fade').textContent = c.fade ? 'ตัดตรง ไม่ต้องจาง' : 'ให้ภาพจางเข้า'; $('#fade').disabled = !sel;
   $('#star').textContent = starred(s) ? 'เลิกเน้นฉากนี้' : 'เน้นฉากนี้';
   $('#bluroff').hidden = !P.options.blur.length; $('#bluroff').textContent = c.noblur || c.doblur ? 'กลับมาเบลออัตโนมัติ' : 'ปิดเบลออัตโนมัติคลิปนี้';
   const a = range()[0], g = segAt(a + c.at / fps(), a + (c.at + c.frames) / fps()), about = P.ai_shots?.[s.id]?.d;
@@ -224,16 +225,31 @@ function drawJob() {
 let front = 0, shown = -1, prepared = -1, stamp = '';
 const mark = c => c && `${c.src}:${c.frames}:${c.shot}`;
 const clipAt = f => { let a = 0, z = P.clips.length - 1; while (a < z) { const m = (a + z + 1) >> 1; P.clips[m].at <= f ? a = m : z = m - 1; } return a; };
+// ภาพจางเข้าหากันตอนเปลี่ยนเหตุการณ์ (คิดแบบเดียวกับตอนเรนเดอร์) วิดีโอตัวหลังอยู่ชั้นบนเสมอ จึงปรับความโปร่งที่ตัวนั้น
+let leaving = null;
+function fadeOf(i) {
+  const c = P.clips[i], prev = P.clips[i - 1]; if (!prev || !c.fade) return null;
+  const e = prev.src + prev.frames, home = P.shots.find(s => s.a < e && e <= s.z);
+  return { v: vids[front], at: c.at / fps(), long: Math.min(c.fade, c.frames) / fps(), end: (e + (home ? Math.max(0, home.z - 2 - e) : 0) - .7) / fps() };
+}
+function endFade() { if (!leaving) return; leaving.v.pause(); leaving.v.classList.remove('on'); vids[1].style.opacity = ''; leaving = null; }
+function prepare(i) { const n = P.clips[i]; if (!n) return; const v = vids[1 - front]; v.pause(); v.currentTime = (n.src + .3) / fps(); prepared = i; }
 function tick(force) {
   if (!ready() || !P.clips.length) return;
   const F = fps(), [a, b] = range(), t = Math.min(Math.max(song.currentTime, a), b), f = (t - a) * F;
   const i = clipAt(f), c = P.clips[i], want = (c.src + Math.min(c.frames - 1, Math.max(0, f - c.at)) + .3) / F, playing = !song.paused;
   if (i !== shown || force || stamp !== mark(c)) {
-    if (!force && prepared === i) { vids[front].pause(); front = 1 - front; } else if (Math.abs(vids[front].currentTime - want) > .01) vids[front].currentTime = want;
-    vids[front].classList.add('on'); vids[1 - front].classList.remove('on');
+    endFade(); const swap = !force && prepared === i, soft = swap && playing ? fadeOf(i) : null;
+    if (swap) { if (!soft) vids[front].pause(); front = 1 - front; } else if (Math.abs(vids[front].currentTime - want) > .01) vids[front].currentTime = want;
+    vids[front].classList.add('on'); if (!soft) vids[1 - front].classList.remove('on'); leaving = soft;
     shown = i; stamp = mark(c); prepared = -1;
-    if (playing) { vids[front].play().catch(() => { }); const n = P.clips[i + 1]; if (n) { vids[1 - front].pause(); vids[1 - front].currentTime = (n.src + .3) / F; prepared = i + 1; } select(i); }
+    if (playing) { vids[front].play().catch(() => { }); if (!soft) prepare(i + 1); select(i); }
   } else if (playing && !vids[front].seeking && Math.abs(vids[front].currentTime - want) > .12) vids[front].currentTime = want;
+  if (leaving) {
+    const k = (t - a - leaving.at) / leaving.long;
+    if (!playing || k >= 1 || k < 0) { endFade(); if (playing) prepare(i + 1); }
+    else { vids[1].style.opacity = front === 1 ? k : 1 - k; if (leaving.v.currentTime >= leaving.end) leaving.v.pause(); }
+  }
   playVoice(t - a, playing);
   placeBlur(c);
   if (playing && vids[front].paused) vids[front].play().catch(() => { });
@@ -267,7 +283,7 @@ function playVoice(t, playing) {
   }
 }
 function loop() { if (song.paused) return; tick(); requestAnimationFrame(loop); }
-function stop() { $('#screen').classList.remove('playing'); song.pause(); voice.pause(); vids.forEach(v => v.pause()); $('#play').textContent = 'เล่น'; }
+function stop() { endFade(); $('#screen').classList.remove('playing'); song.pause(); voice.pause(); vids.forEach(v => v.pause()); $('#play').textContent = 'เล่น'; }
 function seek(t) { song.currentTime = t; prepared = -1; tick(true); }
 song.onseeked = () => tick(true);
 vids.forEach(v => v.onloadeddata = () => tick(true)); // กรอบเบลอต้องรู้ขนาดวิดีโอก่อน
@@ -342,11 +358,12 @@ $('#longer').onclick = single(async () => {
   for (let i = 0; i < clips.length; i++) if (i !== sel + 1 && clips[i].src < from + n.frames && from < clips[i].src + clips[i].frames) clips[i] = await askSwap(clips, i);   // ภาพเดียวกันที่อยู่ที่อื่น
   sel++; await commit(clips);
 });
+$('#fade').onclick = single(async () => { stop(); const clips = [...P.clips], { fade, ...c } = clips[sel]; clips[sel] = fade ? c : { ...c, fade: Math.round(.5 * fps()) }; await commit(clips); });
 $('#split').onclick = single(async () => {
   const c = P.clips[sel], F = fps(), a = range()[0], mid = c.at + c.frames / 2;
   const near = P.song.beats.map(t => Math.round((t - a) * F)).filter(f => f - c.at >= 5 && c.at + c.frames - f >= 5).sort((x, y) => Math.abs(x - mid) - Math.abs(y - mid))[0] ?? Math.round(mid);
   const n = near - c.at, clips = [...P.clips];
-  const { boxes, noblur, doblur, sound, duck, ...bare } = c;
+  const { boxes, noblur, doblur, sound, duck, fade, ...bare } = c;
   clips.splice(sel, 1, { ...c, frames: n }, { ...bare, at: near, frames: c.frames - n, src: c.src + n });
   clips[sel + 1] = await askSwap(clips, sel + 1); await commit(clips);
 });
@@ -569,7 +586,7 @@ async function placeMoment(m, i) {
     if (!s) throw Error('ภาพบางช่วงของบทพูดนี้มืดหรือนิ่งจนใช้ไม่ได้ ลองกดเริ่มเร็วขึ้นหรือช้าลง');
     if (got + n - need > 1.2 * F) {   // บทจบกลางคลิป: ที่เหลือคืนให้ฉากเดิม ตัดตรงบีต
       const low = c.at + need - got, a = range()[0], cut = P.song.beats.map(t => Math.round((t - a) * F)).find(f => f >= low && c.at + c.frames - f >= .8 * F) ?? low;
-      n = cut - c.at; const { sound, duck, ...rest } = c; clips.splice(i + 1, 0, { ...rest, at: cut, frames: c.frames - n, src: c.src + n });
+      n = cut - c.at; const { sound, duck, fade, ...rest } = c; clips.splice(i + 1, 0, { ...rest, at: cut, frames: c.frames - n, src: c.src + n });
     }
     clips[i] = { at: c.at, frames: n, shot: s.id, src, sound: 1, duck: .25 }; got += n;
   }

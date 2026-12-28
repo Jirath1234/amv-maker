@@ -311,8 +311,12 @@ def output_size(video, height):
     return w + w % 2, h
 
 
-def render(src, wav, dst, video, clips, song_start, height, progress, cancelled, blur=None, subs=None):
-    """clips: [{'frames': จำนวนเฟรม, 'src': เฟรมเริ่มในต้นฉบับ}] ส่งภาพดิบเข้าตัวเข้ารหัสตัวเดียว จำนวนเฟรมจึงตรงเป๊ะ"""
+def render(src, wav, dst, video, clips, song_start, height, progress, cancelled, blur=None, subs=None, fades=None):
+    """clips: [{'frames': จำนวนเฟรม, 'src': เฟรมเริ่มในต้นฉบับ}] ส่งภาพดิบเข้าตัวเข้ารหัสตัวเดียว จำนวนเฟรมจึงตรงเป๊ะ
+
+    fades = [(เฟรมที่จางเข้า, หางของคลิปก่อนหน้าที่เล่นต่อได้)] ต่อคลิป"""
+    fades = fades or [(0, 0)] * len(clips)
+    tails = [f[1] for f in fades[1:]] + [0]
     fps = Fraction(video["fps"])
     w, h = output_size(video, height)
     # ไฟล์ที่ไม่ระบุชุดสี: HD ถือเป็น bt709, SD ถือเป็น bt601 (ไม่งั้นสีจะเพี้ยน)
@@ -382,17 +386,28 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
     with tempfile.TemporaryFile() as err, ThreadPoolExecutor(2) as pool:
         p = subprocess.Popen(**QUIET, args=cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
         try:
-            queue, todo, done = [], iter(clips), 0
+            queue, todo, done, after = [], iter(zip(clips, fades, tails)), 0, b""
             while True:
-                while len(queue) < 2 and (c := next(todo, None)) is not None:
-                    queue.append((c, pool.submit(decode, c)))
+                while len(queue) < 2 and (item := next(todo, None)) is not None:
+                    c, (n, _), tail = item
+                    queue.append((c, n, pool.submit(decode, {**c, "frames": c["frames"] + tail})))
                 if not queue:
                     break
-                c, fut = queue.pop(0)
+                c, n, fut = queue.pop(0)
                 data = fut.result()
                 if cancelled():
                     raise MediaError("ยกเลิกการเรนเดอร์แล้ว")
-                p.stdin.write(data)
+                whole = c["frames"] * size
+                if n and after:
+                    new = np.frombuffer(data[:n * size], np.uint8).reshape(n, size)
+                    for k in range(n):
+                        old = np.frombuffer(after, np.uint8, size, min(k, len(after) // size - 1) * size)
+                        w1 = round(256 * (k + 1) / (n + 1))
+                        p.stdin.write(((old.astype(np.uint16) * (256 - w1) + new[k].astype(np.uint16) * w1 + 128) >> 8).astype(np.uint8).tobytes())
+                    p.stdin.write(memoryview(data)[n * size:whole])
+                else:
+                    p.stdin.write(memoryview(data)[:whole])
+                after = data[whole:] or data[whole - size:whole]   # หางไว้จางกับคลิปถัดไป
                 done += c["frames"]
                 progress(min(.99, done / total))
             p.stdin.close()

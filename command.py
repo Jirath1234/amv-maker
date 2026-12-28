@@ -155,6 +155,9 @@ def run(text, o, p, clip):
     if "ตามเรื่อง" in s or "ตามลำดับ" in s:
         o["order"] = "story"
         done.append("เรียงฉากตามเรื่อง")
+    elif re.search(r"ย้อน(ความหลัง|ก่อน|อดีต)", s):
+        o["order"] = "loose"
+        done.append("เรียงตามเรื่อง แล้วย้อนความหลังก่อนท่อนพีค")
     elif "คละ" in s or "มั่ว" in s:
         o["order"] = "mix"
         done.append("คละฉาก")

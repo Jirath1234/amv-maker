@@ -33,7 +33,8 @@
         <div class="seg"><label><input type="radio" name="pace" value="slow"><span>ช้า</span></label><label><input type="radio" name="pace" value="normal"><span>ปกติ</span></label><label><input type="radio" name="pace" value="fast"><span>เร็ว</span></label></div>
       </fieldset>
       <fieldset><legend>ลำดับฉาก</legend>
-        <div class="seg"><label><input type="radio" name="order" value="story"><span>ตามเรื่อง</span></label><label><input type="radio" name="order" value="loose"><span>กึ่ง ๆ</span></label><label><input type="radio" name="order" value="mix"><span>คละฉาก</span></label></div>
+        <div class="seg"><label><input type="radio" name="order" value="story"><span>ตามเรื่อง</span></label><label><input type="radio" name="order" value="loose"><span>ย้อนก่อนพีค</span></label><label><input type="radio" name="order" value="mix"><span>คละฉาก</span></label></div>
+        <small>ย้อนก่อนพีค: เดินหน้าตามต้นฉบับ แล้วย้อนความหลังสั้น ๆ หนึ่งครั้งก่อนเข้าท่อนที่แรงที่สุด</small>
       </fieldset>
       <label class="field">ฉากที่อยากเน้น <small>เวลาในอนิเมะ จะไปอยู่ในท่อนที่แรงที่สุด</small>
         <input name="focus" placeholder="5:20-5:35, 12:04" autocomplete="off"></label>
@@ -70,7 +71,7 @@
     <div id="inspector" hidden>
       <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div><p id="meaning" hidden></p>
       <div class="tools">
-        <button id="swap">ฉากอื่นที่เข้ากัน</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="sound">เปิดเสียงฉากนี้</button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+        <button id="swap">ฉากอื่นที่เข้ากัน</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="fade">ให้ภาพจางเข้า</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="sound">เปิดเสียงฉากนี้</button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
       </div>
       <div id="levels" hidden><label>เสียงฉาก <input id="voicelevel" type="range" min="0.1" max="1.5" step="0.05"></label><label>เพลงระหว่างนี้ <input id="ducklevel" type="range" min="0" max="1" step="0.05"></label><button id="longer">ให้ฉากนี้เล่นต่อในคลิปถัดไป</button></div>
       <div id="ideas" hidden></div>

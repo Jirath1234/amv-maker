@@ -231,7 +231,7 @@ First understand the whole song (theme, who sings to whom, emotional arc), using
 - meaning: what the lyric means here, in Thai, at most 15 words (for instrumental: the feeling)
 - moods: 1-2 moods
 - picks: 8 different shots, best first, each with score 1-10 for how well it fits
-Rules: prefer emotional or symbolic matches over literal words; match the movement to the energy; prefer shots at least as long as the segment or 3 seconds; keep neighbouring segments coherent (same characters or situation); spread different shots over the song so that the same shot is not the top pick of several segments; never invent ids."""
+Rules: prefer emotional or symbolic matches over literal words; match the movement to the energy; prefer shots at least as long as the segment or 3 seconds; the video follows the episode in its original order, so the shots of a later segment must come later in the episode: first divide the song into parts of 10-25 seconds, give each part one scene in story order, and pick that part's shots from that scene, close together in time; only the last few seconds before the song's climax may flash back to earlier shots; spread different shots over the song so that the same shot is not the top pick of several segments; never invent ids."""
 THINK_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["k", "meaning", "moods", "picks"], "properties": {
     "k": {"type": "INTEGER"}, "meaning": {"type": "STRING"}, "moods": {"type": "ARRAY", "items": {"type": "STRING", "enum": MOODS}},
     "picks": {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "s"], "properties": {"id": {"type": "INTEGER"}, "s": {"type": "INTEGER"}}}}}}}

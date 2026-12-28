@@ -479,7 +479,8 @@ def clean_clips(p, raw):
     for c in raw:
         c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **{k: [int(x) for x in c[k]][:20] for k in ("noblur", "doblur") if c.get(k)},
              **({"boxes": [clean_box(b) for b in c["boxes"][:8]]} if c.get("boxes") else {}),
-             **({"sound": min(1.5, max(.1, float(c["sound"]))), "duck": min(1, max(0, float(c["duck"])))} if c.get("sound") else {})}
+             **({"sound": min(1.5, max(.1, float(c["sound"]))), "duck": min(1, max(0, float(c["duck"])))} if c.get("sound") else {}),
+             **({"fade": min(48, max(3, int(c["fade"])))} if c.get("fade") and out else {})}
         s = byid[c["shot"]]
         if c["at"] != at or c["frames"] < 1 or not s["a"] <= c["src"] < s["z"]:
             raise ValueError
@@ -640,7 +641,7 @@ def render(pid):
                 media.mix(song, d / "voice.m4a", p["clips"], edit.Fraction(p["video"]["fps"]), start, mixed)
                 song, start = mixed, 0
             media.render(d / p["video"]["file"], song, tmp, p["video"], p["clips"], start,
-                         height, lambda x: job.update(progress=x), lambda: job["cancel"], p["options"]["blur"], spans)
+                         height, lambda x: job.update(progress=x), lambda: job["cancel"], p["options"]["blur"], spans, edit.fades(p, p["clips"]))
             os.replace(tmp, d / "output.mp4")
         finally:
             tmp.unlink(missing_ok=True)
