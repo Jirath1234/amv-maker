@@ -3,6 +3,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
@@ -61,6 +62,35 @@ assert segs[0]["text"] == "" and [s["text"] for s in segs if s["text"]] == [l["t
 fake.trouble[:] = ["block"]
 segs = ai.match(ai.Client(KEY, lambda: False, lambda t: None), "x.mp3", segs, shots, info, {0}, "คำแปล", 24, lambda x: None)
 assert all(s["meaning"] and len(s["picks"]) == 8 and all(i < 150 for i, _ in s["picks"]) for s in segs)
+
+# ---- Gemini ช้า: เปลี่ยนรุ่น จำกัดเวลารวม หยุดได้ทันที และทำต่อจากที่ค้าง ----
+real = ai.SLOW, ai.TOTAL
+again = lambda client, use, **kw: ai.match(client, "x.mp3", use, shots, info, {0}, "", 24, lambda x: None, **kw)
+plain_segs = ai.segments(song, lyrics)
+ai.SLOW = 1
+fake.trouble[:], fake.log[:] = ["slow"], []
+again(ai.Client(KEY, lambda: False, lambda t: None), plain_segs)
+assert [m for m, *_ in fake.log] == ["gemini-3.8-flash", "gemini-3.6-flash"], fake.log
+ai.TOTAL, fake.trouble[:] = 2.5, ["slow"] * 4
+t0 = time.time()
+try:
+    again(ai.Client(KEY, lambda: False, lambda t: None), plain_segs)
+    raise SystemExit("ช้าทุกรุ่นต้องแจ้ง")
+except ai.AIError as e:
+    assert "ช้า" in str(e) and time.time() - t0 < 4, (e, time.time() - t0)
+ai.SLOW, ai.TOTAL = real
+fake.trouble[:], t0 = ["slow"], time.time()
+try:
+    again(ai.Client(KEY, lambda: time.time() - t0 > .8, lambda t: None), plain_segs)
+    raise SystemExit("กดหยุดต้องหยุด")
+except ai.AIError as e:
+    assert "หยุด" in str(e) and time.time() - t0 < 1.8, time.time() - t0
+fake.trouble[:], fake.log[:], long, kept = [], [], (plain_segs * 5)[:60], []
+again(ai.Client(KEY, lambda: False, lambda t: None), long, save=kept.append)
+assert [len(k) for k in kept] == [45, 60] and len(fake.log) == 2
+fake.log[:] = []
+full = again(ai.Client(KEY, lambda: False, lambda t: None), long, done=kept[0])
+assert len(fake.log) == 1 and [g["picks"] for g in full] == [g["picks"] for g in kept[1]]
 
 p = {"video": {"fps": "24"}, "song": song, "lyrics": lyrics, "shots": shots, "banned": [], "openings": [[0, 90]], "ai_shots": {}, "ai_segs": [],
      "options": {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": []}}

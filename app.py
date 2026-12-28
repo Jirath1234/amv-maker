@@ -36,7 +36,7 @@ VIDEO_EXT = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".
 SONG_EXT = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mp4", ".webm"}
 DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": [], "blur_auto": True}
 
-AI_FIELDS = {"openings": None, "ai_shots": {}, "ai_segs": [], "ai_moments": None, "ai_key": "", "translation": ""}
+AI_FIELDS = {"openings": None, "ai_shots": {}, "ai_segs": [], "ai_moments": None, "ai_key": "", "ai_part": None, "translation": ""}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
@@ -126,7 +126,7 @@ def ai_key(p):
 
 
 def public(p):
-    out = {k: v for k, v in p.items() if k != "shots"}
+    out = {k: v for k, v in p.items() if k not in ("shots", "ai_part")}
     out["shots"] = [{k: s[k] for k in ("id", "a", "z", "rank")} for s in p["shots"]] if p["shots"] else None
     out["voice"] = (PROJECTS / p["id"] / "voice.m4a").exists()
     out["ai_stale"] = bool(p["ai_segs"]) and p["ai_key"] != ai_key(p)
@@ -216,7 +216,7 @@ def upload(pid, kind):
         tmp.unlink(missing_ok=True)
     (d / "voice.m4a").unlink(missing_ok=True)
     p = load(pid)
-    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": [], "ai_moments": None}
+    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": [], "ai_moments": None, "ai_part": None}
     if kind == "video":
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         (d / "thumbs").mkdir()
@@ -380,9 +380,11 @@ def ask_ai(pid, key, job):
     p = load(pid)
     p["openings"] = oped
     stamp = ai_key(p)
+    part = p["ai_part"] or {}
     segs = ai.match(client, p["files"]["song"], ai.segments(p["song"], p["lyrics"]), p["shots"], p["ai_shots"], edit.oped_ids(p),
-                    p["translation"], fps, lambda x: job.update(progress=.75 + .24 * x))
-    save(pid, ai_segs=segs, ai_key=stamp)
+                    p["translation"], fps, lambda x: job.update(progress=.75 + .24 * x),
+                    part["done"] if part.get("key") == stamp else (), lambda out: save(pid, ai_part={"key": stamp, "done": out}))
+    save(pid, ai_segs=segs, ai_key=stamp, ai_part=None)
 
 
 @app.post("/api/p/<pid>/retry/<kind>")

@@ -2,6 +2,7 @@
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log, trouble = [], []   # trouble: รายการปัญหาที่จะตอบก่อนหนึ่งครั้งต่อหนึ่งคำขอ
@@ -30,7 +31,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.wfile.write(raw)
+        except OSError:
+            pass
 
     def error(self, code, message, details=()):
         self.send(code, {"error": {"code": code, "message": message, "details": list(details)}})
@@ -54,10 +58,14 @@ class Handler(BaseHTTPRequestHandler):
         images = len(body["contents"][0]["parts"]) - 1
         what = trouble.pop(0) if trouble else None
         log.append((model, images, what))
+        if what == "slow":
+            time.sleep(4)
         if what == "minute":
             self.error(429, "quota", [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}, {"retryDelay": "0.2s"}])
         elif what == "day":
             self.error(429, "quota", [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}, {"retryDelay": "30s"}])
+        elif what == "busy":
+            self.error(503, "overloaded")
         elif what == "block":
             self.send(200, {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}})
         else:

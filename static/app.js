@@ -215,7 +215,7 @@ function drawInspector() {
 function drawJob() {
   const j = P.jobs.render, on = j?.state === 'running', think = [P.jobs.ai, P.jobs.hear].find(x => x?.state === 'running');
   $('#job').hidden = !on && !think; $('#render').disabled = on;
-  if (think && !on) { $('#jobtext').textContent = think.note || `AI กำลัง${think === P.jobs.hear ? 'ฟังเสียงทั้งตอน' : think.progress < .75 ? 'ดูฉาก' : 'จับคู่ฉากกับเพลง'} ${Math.round(think.progress * 100)}%`; $('#jobbar').value = think.progress; }
+  if (think && !on) { $('#jobtext').textContent = `AI กำลัง${think === P.jobs.hear ? 'ฟังเสียงทั้งตอน' : think.progress < .75 ? 'ดูฉาก' : 'จับคู่ฉากกับเพลง'} ${Math.round(think.progress * 100)}%${think.note ? ' · ' + think.note : ''}`; $('#jobbar').value = think.progress; }
   if (on) { $('#jobtext').textContent = `กำลังเรนเดอร์ ${Math.round(j.progress * 100)}%`; $('#jobbar').value = j.progress; }
   $('#done').hidden = on || !P.output;
   if (P.output) { $('#donetext').textContent = `วิดีโอพร้อมแล้ว · ${P.output.height}p · ${(P.output.size / 1e6).toFixed(0)} MB · เรนเดอร์เมื่อ ${new Date(P.output.at * 1000).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`; $('#download').href = `/api/p/${P.id}/download`; }
@@ -557,7 +557,7 @@ const hush = () => { sample?.pause(); sample = null; $('#moments .on')?.classLis
 function drawMoments() {
   const on = P.jobs.hear?.state === 'running', list = P.ai_moments;
   $('#heargo').textContent = list ? 'ให้ AI ฟังใหม่' : 'ให้ AI ฟังทั้งตอน'; $('#heargo').disabled = on || !hasKey || !ready();
-  $('#hearnote').textContent = on ? P.jobs.hear.note || `กำลังฟัง ${Math.round(P.jobs.hear.progress * 100)}%` : !hasKey ? 'ใส่ key ของ Gemini ที่ปุ่ม "ให้ AI ช่วยดู" ก่อน' : !ready() ? 'รอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน' : list && !list.length ? 'ไม่เจอบทพูดที่เด่นพอ ลองให้ฟังใหม่ หรือเปิดเสียงคลิปเองได้' : list && !P.clips.length ? 'กดจัดฉากก่อน แล้วค่อยใส่บทพูด' : '';
+  $('#hearnote').textContent = on ? `กำลังฟัง ${Math.round(P.jobs.hear.progress * 100)}%${P.jobs.hear.note ? ' · ' + P.jobs.hear.note : ''}` : !hasKey ? 'ใส่ key ของ Gemini ที่ปุ่ม "ให้ AI ช่วยดู" ก่อน' : !ready() ? 'รอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน' : list && !list.length ? 'ไม่เจอบทพูดที่เด่นพอ ลองให้ฟังใหม่ หรือเปิดเสียงคลิปเองได้' : list && !P.clips.length ? 'กดจัดฉากก่อน แล้วค่อยใส่บทพูด' : '';
   const key = P.id + JSON.stringify(list) + P.clips.length + P.options.lyric_offset + P.options.start; if (key === momentsKey) return; momentsKey = key; hush();
   $('#moments').replaceChildren(...(list || []).map(m => {
     const [a, b] = range(), at = Math.min(b, Math.max(a, m.at + P.options.lyric_offset)), small = el('small');

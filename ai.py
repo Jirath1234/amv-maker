@@ -5,9 +5,11 @@
 2) match()     รุ่น Flash อ่านเนื้อเพลง คำแปล และคำบรรยายฉาก แล้วให้คะแนนฉากของแต่ละประโยค
 """
 import base64
+import http.client
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,10 +23,16 @@ BASE = "https://generativelanguage.googleapis.com/v1beta"
 SETTINGS = Path(os.environ.get("AMV_SETTINGS", Path(__file__).with_name("settings.json")))
 MOODS = ["happy", "sad", "love", "lonely", "hope", "tense", "angry", "epic", "calm", "funny", "mysterious", "nostalgic"]
 PER_SHEET, SHEETS = 15, 4
+SLOW, TOTAL = 150, 420   # วินาที: รอคำตอบหนึ่งครั้ง / รอรวมต่อหนึ่งงานย่อย
+BUSY = "Gemini ตอบช้าหรือไม่ว่างตอนนี้ ส่วนที่ทำไปแล้วเก็บไว้ให้ รอสักพักแล้วกดทำต่อได้"
 
 
 class AIError(Exception):
     """ข้อความที่แสดงให้ผู้ใช้อ่านได้เลย"""
+
+
+class Slow(Exception):
+    """รอนานเกินกำหนด"""
 
 
 class Blocked(Exception):
@@ -97,29 +105,64 @@ class Client:
 
     def wait(self, sec):
         end = time.monotonic() + sec
-        while time.monotonic() < end:
+        while True:
             if self.cancelled():
                 raise AIError("หยุดแล้ว ส่วนที่ทำไปแล้วเก็บไว้ให้ กดต่อได้")
+            if time.monotonic() >= end:
+                return
             time.sleep(.3)
 
-    def ask(self, kind, parts, schema):
+    def send(self, path, body, limit):
+        """ส่งคำขอในเธรดแยก กดหยุดได้ทันที และบอกให้เห็นว่ารอมานานแค่ไหน"""
+        box, begin = {}, time.monotonic()
+
+        def go():
+            try:
+                box["ok"] = _http(path, self.key, body, limit + 5)
+            except Exception as e:
+                box["error"] = e
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        try:
+            while t.is_alive():
+                t.join(.2)
+                self.wait(0)
+                took = time.monotonic() - begin
+                if t.is_alive() and took > limit:
+                    raise Slow
+                if took >= 5:
+                    self.note(f"รอ Gemini ตอบ {took:.0f} วินาที")
+        finally:
+            self.note("")
+        if "error" in box:
+            e = box["error"]
+            raise Slow if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError) else e
+        return box["ok"]
+
+    def ask(self, kind, parts, schema, slow=None):
+        """slow = รอคำตอบได้กี่วินาทีต่อคำขอ เกินนี้เปลี่ยนรุ่น ทุกรุ่นรวมกันไม่เกิน TOTAL"""
         body = {"contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"responseMimeType": "application/json", "responseSchema": schema}}
+        begin, limit = time.monotonic(), slow or SLOW
         for model in self.models[kind]:
             if model in self.spent:
                 continue
-            for attempt in range(6):
+            for attempt in range(4):
                 self.wait(0)
-                if self.cancelled():
-                    raise AIError("หยุดแล้ว ส่วนที่ทำไปแล้วเก็บไว้ให้ กดต่อได้")
+                left = TOTAL - (time.monotonic() - begin)
+                if left < min(20, limit):
+                    raise AIError(BUSY)
                 try:
-                    return self.read(_http(f"models/{model}:generateContent", self.key, body))
+                    return self.read(self.send(f"models/{model}:generateContent", body, min(limit, left)))
+                except Slow:
+                    self.spent.add(model)
+                    break
                 except urllib.error.HTTPError as e:
                     err = _error(e)
                     details = json.dumps(err.get("details", []))
-                    if e.code == 429 and ("PerDay" in details or "limit: 0" in err.get("message", "") or attempt == 5):
+                    if e.code == 429 and ("PerDay" in details or "limit: 0" in err.get("message", "") or attempt == 3):
                         self.spent.add(model)
-                        self.daily = True
+                        self.daily = self.daily or "PerDay" in details
                         break
                     if e.code == 429:
                         m = re.search(r'"retryDelay": "([\d.]+)s"', details)
@@ -127,7 +170,8 @@ class Client:
                         self.note(f"ใช้ถี่เกินโควตาฟรี รอ {delay:.0f} วินาทีแล้วทำต่อเอง")
                         self.wait(delay)
                         self.note("")
-                    elif e.code >= 500 and attempt < 4:
+                    elif e.code >= 500 and attempt < 2:
+                        self.note("Gemini ไม่ว่าง กำลังลองใหม่")
                         self.wait(4 * (attempt + 1))
                     elif e.code in (404, 403) or e.code >= 500:
                         self.spent.add(model)
@@ -136,11 +180,11 @@ class Client:
                         raise AIError("key ใช้ไม่ได้แล้ว ใส่ key ใหม่อีกครั้ง") from None
                     else:
                         raise AIError(f"Gemini ไม่รับคำขอ: {err.get('message', e.code)}"[:300]) from None
-                except (OSError, ValueError):
+                except (OSError, ValueError, http.client.HTTPException):
                     if attempt >= 2:
                         raise AIError("ติดต่อ Gemini ไม่สำเร็จ ส่วนที่ทำไปแล้วเก็บไว้ให้ กดต่อได้") from None
                     self.wait(3)
-        raise AIError("โควตาฟรีของวันนี้หมดแล้ว ส่วนที่ทำไปแล้วเก็บไว้ให้ พรุ่งนี้กดต่อได้" if self.daily else "Gemini ไม่ว่าง ลองใหม่อีกครั้งภายหลัง")
+        raise AIError("โควตาฟรีของวันนี้หมดแล้ว ส่วนที่ทำไปแล้วเก็บไว้ให้ พรุ่งนี้กดต่อได้" if self.daily else BUSY)
 
     @staticmethod
     def read(r):
@@ -257,7 +301,8 @@ def segments(song, lyrics):
     return out
 
 
-def match(client, song_name, segs, shots, info, oped, translation, fps, progress):
+def match(client, song_name, segs, shots, info, oped, translation, fps, progress, done=(), save=lambda out: None):
+    """done = ผลของช่วงแรก ๆ ที่ทำไว้รอบก่อน, save(ผลทั้งหมดถึงตอนนี้) ถูกเรียกทุกครั้งที่เสร็จหนึ่งส่วน"""
     clock = lambda t: f"{int(t // 60)}:{int(t % 60):02d}"
     rows = []
     for s in shots:
@@ -268,7 +313,8 @@ def match(client, song_name, segs, shots, info, oped, translation, fps, progress
     if len(rows) < 3:
         raise AIError("AI อ่านฉากในวิดีโอนี้ไม่ได้ (อาจโดนตัวกรองของ Gemini) ยังจัดฉากแบบเดิมได้ตามปกติ")
     known = {s["id"] for s in shots}
-    out, size, start = {}, 45, 0
+    out, size, start = dict(enumerate(done)), 45, len(done)
+    progress(start / max(1, len(segs)))
     while start < len(segs):
         part = range(start, min(len(segs), start + size))
         lines = [f"{k}|{clock(segs[k]['t'])}|{segs[k]['end'] - segs[k]['t']:.1f}|{segs[k]['energy']}|{'yes' if segs[k]['hook'] else ''}|{segs[k]['text'] or '(instrumental)'}"
@@ -292,7 +338,10 @@ def match(client, song_name, segs, shots, info, oped, translation, fps, progress
                 if isinstance(x, dict) and x.get("id") in known and x["id"] not in picks:
                     picks[x["id"]] = min(10, max(1, int(x.get("s") or 5)))
             out[r["k"]] = {"meaning": str(r.get("meaning", ""))[:200], "moods": [m for m in r.get("moods") or [] if m in MOODS], "picks": [[i, s] for i, s in picks.items()]}
-        start += size
+        for k in part:
+            out.setdefault(k, {"meaning": "", "moods": [], "picks": []})
+        start = part[-1] + 1
+        save([out[k] for k in range(start)])
         progress(min(1, start / len(segs)))
     return [{**s, **out.get(k, {"meaning": "", "moods": [], "picks": []})} for k, s in enumerate(segs)]
 
@@ -331,7 +380,7 @@ def hear(client, clip, duration, segs, translation, progress):
         a = i * PART
         long = min(PART, duration - a)
         try:
-            rows = client.ask("think", [{"text": text}, {"inlineData": {"mimeType": "audio/mp3", "data": base64.b64encode(clip(a, long)).decode()}}], HEAR_SCHEMA)
+            rows = client.ask("think", [{"text": text}, {"inlineData": {"mimeType": "audio/mp3", "data": base64.b64encode(clip(a, long)).decode()}}], HEAR_SCHEMA, slow=240)
         except Blocked:
             rows, blocked = [], blocked + 1
         for r in rows if isinstance(rows, list) else []:
