@@ -1,0 +1,231 @@
+"""สมองของการตัดต่อ: วางจุดตัดบนเพลง แล้วเลือกฉากมาใส่ทีละช่อง"""
+import random
+from bisect import bisect_left
+from fractions import Fraction
+
+import numpy as np
+
+PACE = {"slow": 1.5, "normal": 1.0, "fast": .65}
+MARGIN = 2   # เว้นขอบฉากกี่เฟรม กันภาพฉากข้าง ๆ แลบเข้ามา
+
+
+def _near(xs, t):
+    i = bisect_left(xs, t)
+    return min(xs[max(0, i - 1):i + 1], key=lambda x: abs(x - t), default=None)
+
+
+def energy_at(song, lyrics, a, z):
+    e = song["energy"]
+    part = e[int(a * 2):max(int(a * 2) + 1, int(np.ceil(z * 2)))]
+    v = float(np.mean(part)) if part else .5
+    mid = (a + z) / 2
+    if any(l["hook"] and l["t"] <= mid < l["end"] for l in lyrics):
+        v = max(.7, min(1, v + .2))
+    return v
+
+
+def plan_cuts(song, lyrics, start, end, pace):
+    """คืนเวลาจุดตัด: ต้นประโยคร้องต้องตัดเสมอ ที่เหลือเติมด้วยบีตตามความแรงของเพลง"""
+    beats = [b for b in song["beats"] if start < b < end]
+    bars = {b for i, b in enumerate(song["beats"]) if i % 4 == song["downbeat"]}
+    hard = {start: 3, end: 3}
+    marks = [l["t"] for l in lyrics]
+    marks += [l["end"] for l, nxt in zip(lyrics, lyrics[1:] + [None]) if nxt is None or nxt["t"] - l["end"] > 2]
+    for t in marks:
+        if not start + .4 < t < end - .4:
+            continue
+        b, o = _near(beats, t), _near(song["onsets"], t)
+        if b is not None and abs(b - t) <= .2:
+            t = b
+        elif o is not None and abs(o - t) <= .12:
+            t = o
+        if min(abs(t - h) for h in hard) >= .4:
+            hard[t] = 1
+    points = sorted(hard)
+    cuts = [start]
+    for a, z in zip(points, points[1:]):
+        t = a
+        while True:
+            e = energy_at(song, lyrics, t, min(z, t + 2))
+            want = 4.0 * .25 ** e * PACE[pace]
+            if z - t < 1.6 * want:
+                break
+            opts = [b for b in beats if t + max(.35, .6 * want) <= b <= min(t + 1.6 * want, z - max(.35, .5 * want))]
+            if not opts:
+                break
+            t = min(opts, key=lambda b: abs(b - t - want) / want - (.25 if b in bars else 0))
+            cuts.append(t)
+        cuts.append(z)
+    return cuts
+
+
+class Picker:
+    def __init__(self, project, clips=(), seed=None):
+        self.p = project
+        self.fps = Fraction(project["video"]["fps"])
+        o = project["options"]
+        banned = set(project.get("banned", []))
+        skips = [(a * self.fps, z * self.fps) for a, z in o["skips"]]
+        self.shots = [s for s in project["shots"] if s["id"] not in banned
+                      and not any(a < s["z"] and s["a"] < z for a, z in skips)]
+        self.byid = {s["id"]: s for s in project["shots"]}
+        self.pos = {s["id"]: i / max(1, len(self.shots) - 1) for i, s in enumerate(self.shots)}
+        self.story = {"story": 2.5, "loose": .8, "mix": 0}[o["order"]]
+        self.rng = random.Random(seed)
+        self.used = {}
+        for c in clips:
+            self.use(c)
+
+    def use(self, c):
+        self.used.setdefault(c["shot"], []).append((c["src"], c["src"] + c["frames"]))
+
+    def window(self, shot, need, energy):
+        """หาช่วงว่างในฉากที่ยังไม่ถูกใช้ คืนเฟรมเริ่ม หรือ None"""
+        lo, hi = shot["a"] + MARGIN, shot["z"] - MARGIN - need
+        if hi < lo:
+            return None
+        spots, at = [], lo
+        for a, z in sorted(self.used.get(shot["id"], [])):
+            if a - at >= need:
+                spots.append((at, a - need))
+            at = max(at, z)
+        if hi >= at:
+            spots.append((at, hi))
+        if not spots:
+            return None
+        a, z = spots[0]
+        # ฉากเร็ว: ข้ามช่วงตั้งท่าไปเล็กน้อย
+        return min(z, a + int((z - a) * .35 * energy))
+
+    def pick(self, need, energy, where, near=(), avoid=()):
+        """near = id ฉากข้างเคียง, avoid = id ฉากที่ไม่เอา"""
+        best = None
+        for reuse in (False, True):
+            for s in self.shots:
+                if s["id"] in avoid or (reuse and s["id"] in near):
+                    continue
+                if reuse:
+                    src = s["a"] + MARGIN if s["z"] - s["a"] - 2 * MARGIN >= need else None
+                else:
+                    src = self.window(s, need, energy)
+                if src is None:
+                    continue
+                cost = abs(s["rank"] - energy) + self.story * abs(self.pos[s["id"]] - where)
+                cost += .35 * len(self.used.get(s["id"], [])) + self.rng.random() * .2
+                for n in near:
+                    if n == s["id"]:
+                        cost += 1.5
+                    elif n in self.byid:
+                        gap = np.mean(np.abs(np.subtract(s["sig"], self.byid[n]["sig"])))
+                        cost += max(0, 1 - gap / 14) * .8
+                if best is None or cost < best[0]:
+                    best = (cost, s["id"], int(src))
+            if best:
+                return {"shot": best[1], "src": best[2]}
+        return None
+
+
+def focus_shots(shots, ranges, fps):
+    """ฉากที่อยู่ในช่วงเวลาที่สั่งเน้น (ดูจากกึ่งกลาง จะได้ไม่ติดฉากข้าง ๆ มา)"""
+    return [s for s in shots if any(a * fps <= (s["a"] + s["z"]) / 2 <= z * fps or s["a"] <= (a + z) / 2 * fps < s["z"]
+                                    for a, z in ranges)]
+
+
+def usable_frames(shot):
+    return shot["z"] - shot["a"] - 2 * MARGIN
+
+
+def song_range(p):
+    dur = p["song"]["duration"]
+    o = p["options"]
+    a = min(max(0, o["start"] or 0), max(0, dur - 1))
+    z = min(dur, o["end"]) if o["end"] else dur
+    return (a, z) if z - a >= 1 else (a, dur)
+
+
+def shifted_lyrics(p):
+    d = p["options"]["lyric_offset"]
+    return [{**l, "t": l["t"] + d, "end": l["end"] + d} for l in p["lyrics"]]
+
+
+def place_focus(p, pk, slots, beat_frames, lyrics, start):
+    """จองช่องที่เพลงแรงที่สุดให้ฉากที่สั่งเน้นก่อน ฉากอื่นค่อยเติมทีหลัง"""
+    fps, fixed = float(pk.fps), {}
+    wanted = focus_shots(pk.shots, p["options"].get("focus") or [], fps)
+    wanted = sorted((s for s in wanted if usable_frames(s) >= 6), key=lambda s: -s["rank"])
+    # สั่งเน้นไม่กี่ฉาก ให้โผล่ฉากละสองครั้ง
+    if wanted and len(wanted) <= len(slots) / 10:
+        wanted = wanted + wanted
+    for s in wanted:
+        def heat(slot):
+            a, z = slot
+            near = any(c["shot"] == s["id"] and abs(c["at"] - a) < 6 * fps for c in fixed.values())
+            return energy_at(p["song"], lyrics, start + a / fps, start + z / fps) - (1 if near else 0)
+        free = [x for x in slots if x[0] not in fixed]
+        fit = [x for x in free if pk.window(s, x[1] - x[0], 0) is not None]
+        if not fit and not any(c["shot"] == s["id"] for c in fixed.values()):
+            # ฉากสั้นกว่าทุกช่อง: ผ่าช่องที่แรงที่สุดตรงบีต
+            for a, z in sorted(free, key=heat, reverse=True):
+                b = max((b for b in beat_frames if a + 6 <= b <= min(z - 6, a + usable_frames(s))), default=None)
+                if b:
+                    slots = sorted([x for x in slots if x[0] != a] + [(a, b), (b, z)])
+                    fit = [(a, b)]
+                    break
+        if not fit:
+            continue
+        a, z = max(fit, key=heat)
+        fixed[a] = {"at": a, "frames": z - a, "shot": s["id"], "src": pk.window(s, z - a, .5)}
+        pk.use(fixed[a])
+    return slots, fixed
+
+
+def make_edit(p, seed=None):
+    """สร้างไทม์ไลน์ทั้งเพลง: [{'at': เฟรมเริ่ม, 'frames', 'shot', 'src'}] นับเฟรมจากต้น AMV"""
+    pk = Picker(p, seed=seed)
+    if not pk.shots:
+        return []
+    start, end = song_range(p)
+    lyrics = shifted_lyrics(p)
+    cuts = plan_cuts(p["song"], lyrics, start, end, p["options"]["pace"])
+    fps = float(pk.fps)
+    grid = sorted({round((t - start) * fps) for t in cuts})
+    beat_frames = [round((b - start) * fps) for b in p["song"]["beats"]]
+    longest = max(usable_frames(s) for s in pk.shots)
+    slots, fixed = place_focus(p, pk, [(a, z) for a, z in zip(grid, grid[1:])], beat_frames, lyrics, start)
+    slots = slots[::-1]
+    out = []
+    while slots:
+        a, z = slots.pop()
+        n = z - a
+        if a in fixed:
+            out.append(fixed[a])
+            continue
+        energy = energy_at(p["song"], lyrics, start + a / fps, start + z / fps)
+        near = [c["shot"] for c in out[-3:]]
+        got = pk.pick(n, energy, (a + z) / 2 / grid[-1], near) if n <= longest else None
+        if got is None and n > .8 * fps:
+            # ไม่มีฉากยาวพอ: แบ่งช่องที่บีตใกล้กึ่งกลางที่สุด
+            mid = _near([b for b in beat_frames if a + n * .25 <= b <= z - n * .25], (a + z) / 2) or (a + z) // 2
+            slots += [(mid, z), (a, mid)]
+            continue
+        if got is None:
+            s = max(pk.shots, key=usable_frames)
+            got = {"shot": s["id"], "src": s["a"] + MARGIN}
+        clip = {"at": a, "frames": n, **got}
+        pk.use(clip)
+        out.append(clip)
+    return out
+
+
+def swap(p, clips, i, avoid):
+    """หาฉากใหม่ให้คลิปที่ i โดยไม่เอาฉากเดิมและฉากที่ลองไปแล้ว"""
+    c = clips[i]
+    others = clips[:i] + clips[i + 1:]
+    pk = Picker(p, others)
+    fps, (start, _) = float(pk.fps), song_range(p)
+    a, z = start + c["at"] / fps, start + (c["at"] + c["frames"]) / fps
+    near = [x["shot"] for x in clips[max(0, i - 2):i] + clips[i + 1:i + 3]]
+    total = clips[-1]["at"] + clips[-1]["frames"]
+    args = (c["frames"], energy_at(p["song"], shifted_lyrics(p), a, z), (c["at"] + c["frames"] / 2) / total, near)
+    got = pk.pick(*args, avoid=set(avoid) | {c["shot"]}) or pk.pick(*args, avoid={c["shot"]})
+    return {**c, **got} if got else None

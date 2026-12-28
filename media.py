@@ -1,0 +1,202 @@
+"""ทุกอย่างที่ต้องเรียก FFmpeg: อ่านข้อมูลไฟล์, แปลงเพลง, สแกนฉาก, เรนเดอร์"""
+import os
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+
+import imageio_ffmpeg
+import numpy as np
+
+FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+SCAN_W, SCAN_H = 64, 36
+# Windows: ไม่ให้หน้าต่างดำของ FFmpeg เด้งขึ้นมา
+QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+BASE = [FFMPEG, "-hide_banner", "-nostdin", "-y"]
+
+
+class MediaError(Exception):
+    """ข้อผิดพลาดที่แสดงให้ผู้ใช้อ่านได้เลย"""
+
+
+def _run(args, what):
+    r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error"] + args, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        raise MediaError(f"{what}ไม่สำเร็จ: {r.stderr.strip()[-400:]}")
+
+
+def _snap_fps(v):
+    for num, den in ((24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)):
+        if abs(v - num / den) < 0.012:
+            return Fraction(num, den)
+    if not 10 <= v <= 60:
+        return Fraction(24000, 1001)
+    return Fraction(v).limit_denominator(1001)
+
+
+def probe(path):
+    r = subprocess.run(**QUIET, args=[FFMPEG, "-hide_banner", "-nostdin", "-i", str(path)], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    info = {"duration": 0.0, "video": None, "audio": False}
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
+    if m:
+        info["duration"] = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+    for line in r.stderr.splitlines():
+        if "Stream #" not in line:
+            continue
+        if "Audio:" in line:
+            info["audio"] = True
+        elif "Video:" in line and "attached pic" not in line and info["video"] is None:
+            size = re.search(r"[ ,](\d{2,5})x(\d{2,5})", line)
+            rate = re.search(r"([\d.]+) fps", line) or re.search(r"([\d.]+) tbr", line)
+            if size:
+                fps = _snap_fps(float(rate[1]) if rate else 23.976)
+                info["video"] = {"w": int(size[1]), "h": int(size[2]), "fps": str(fps),
+                                 "bt2020": "bt2020" in line, "bt709": "bt709" in line, "bt601": "smpte170m" in line or "bt470bg" in line}
+    return info
+
+
+def to_wav(src, dst):
+    # ใช้ WAV ไฟล์เดียวกันทั้งวิเคราะห์ พรีวิว และเรนเดอร์ จังหวะจะได้ไม่เหลื่อมจาก encoder delay ของ MP3
+    _run(["-i", str(src), "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(dst)], "อ่านไฟล์เพลง")
+
+
+def read_mono(wav, sr=22050):
+    r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-i", str(wav), "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"],
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode or len(r.stdout) < sr * 4:
+        raise MediaError("อ่านเสียงเพลงไม่ได้ หรือเพลงสั้นเกินไป")
+    return np.frombuffer(r.stdout, np.float32)
+
+
+def scan_video(src, proxy, fps, duration, progress):
+    """ถอดรหัสวิดีโอรอบเดียว ได้ทั้งไฟล์พรีวิวขนาดเล็ก และค่าการเปลี่ยนแปลงของทุกเฟรม"""
+    chain = (f"[0:v:0]fps=fps={fps}:start_time=0,split=2[a][b];"
+             "[a]scale=-2:360,setsar=1,format=yuv420p[p];"
+             f"[b]scale={SCAN_W}:{SCAN_H}:flags=area,format=rgb24[s]")
+    cmd = BASE + ["-loglevel", "error", "-i", str(src), "-filter_complex", chain,
+                  "-map", "[p]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-g", "12",
+                  "-bf", "0", "-movflags", "+faststart", str(proxy),
+                  "-map", "[s]", "-f", "rawvideo", "-"]
+    fb = SCAN_W * SCAN_H * 3
+    total = max(1, duration * float(Fraction(fps)))
+    diffs, bright, contrast, tiny = [], [], [], []
+    prev, count = None, 0
+    with tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(**QUIET, args=cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+        try:
+            while True:
+                buf = p.stdout.read(fb * 240)
+                n = len(buf) // fb
+                if not n:
+                    break
+                f = np.frombuffer(buf[:n * fb], np.uint8).reshape(n, SCAN_H, SCAN_W, 3).astype(np.float32)
+                seq = np.concatenate([f[:1] if prev is None else prev, f])
+                diffs.append(np.abs(np.diff(seq, axis=0)).mean((1, 2, 3)))
+                luma = f @ np.array([.299, .587, .114], np.float32)
+                bright.append(luma.mean((1, 2)))
+                contrast.append(luma.std((1, 2)))
+                # ภาพย่อ 8x4 ใช้เทียบว่าสองฉากหน้าตาคล้ายกันแค่ไหน
+                tiny.append(f.reshape(n, 4, 9, 8, 8, 3).mean((2, 4)).reshape(n, -1).astype(np.uint8))
+                prev = f[-1:]
+                count += n
+                progress(min(.99, count / total))
+            code = p.wait()
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        if code or count < 2:
+            err.seek(0)
+            raise MediaError("อ่านวิดีโอไม่สำเร็จ: " + err.read().decode("utf-8", "replace")[-400:])
+    return tuple(np.concatenate(x) for x in (diffs, bright, contrast, tiny))
+
+
+def grab_thumb(proxy, t, dst):
+    _run(["-ss", f"{max(0, t):.3f}", "-i", str(proxy), "-frames:v", "1", "-vf", "scale=-2:120", "-q:v", "5", str(dst)], "สร้างภาพย่อ")
+
+
+def output_size(video, height):
+    h = min(height, max(360, video["h"]))
+    h -= h % 2
+    w = round(h * 16 / 9)
+    return w + w % 2, h
+
+
+def render(src, wav, dst, video, clips, song_start, height, progress, cancelled, blur=None):
+    """clips: [{'frames': จำนวนเฟรม, 'src': เฟรมเริ่มในต้นฉบับ}] ส่งภาพดิบเข้าตัวเข้ารหัสตัวเดียว จำนวนเฟรมจึงตรงเป๊ะ"""
+    fps = Fraction(video["fps"])
+    w, h = output_size(video, height)
+    # ไฟล์ที่ไม่ระบุชุดสี: HD ถือเป็น bt709, SD ถือเป็น bt601 (ไม่งั้นสีจะเพี้ยน)
+    matrix = "auto" if video["bt2020"] else "bt709" if video["bt709"] or (video["h"] >= 720 and not video["bt601"]) else "bt601"
+    vf = (f"fps=fps={fps}:start_time=0,"
+          f"scale='trunc(min({w},{h}*dar)/2)*2':'trunc(min({h},{w}/dar)/2)*2':flags=lanczos:in_color_matrix={matrix}"
+          f":out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p")
+    pad = (f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
+    blurred = ""
+    if blur:  # เบลอเฉพาะกรอบซับ (สัดส่วนเทียบกับภาพจริง ไม่รวมขอบดำ)
+        x, y, bw, bh = (blur[k] for k in "xywh")
+        blurred = (f",split[m][n];[n]crop='max(4,trunc(iw*{bw:.4f}/2)*2)':'max(4,trunc(ih*{bh:.4f}/2)*2)'"
+                   f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h / 40:.1f}:steps=3[b];"
+                   f"[m][b]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'")
+    size = w * h * 3 // 2
+    total = sum(c["frames"] for c in clips)
+    length = float(total / fps)
+    fade = min(1.0, length / 4)
+
+    def decode(clip):
+        if cancelled():
+            return b""
+        ss = max(0.0, float((clip["src"] - Fraction(1, 4)) / fps))
+        r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-ss", f"{ss:.6f}", "-i", str(src), "-map", "0:v:0",
+                                   "-an", "-sn", "-vf", vf + ("" if clip.get("noblur") else blurred) + pad, "-frames:v", str(clip["frames"]), "-f", "rawvideo", "-"],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        need, data = clip["frames"] * size, r.stdout
+        if len(data) < size:
+            raise MediaError(f"อ่านฉากที่วินาที {ss:.1f} ไม่ได้: " + r.stderr.decode("utf-8", "replace")[-300:])
+        data = data[:need]
+        if len(data) < need:  # ชนท้ายไฟล์: ค้างเฟรมสุดท้ายไว้
+            whole = len(data) // size
+            data = data[:whole * size] + data[(whole - 1) * size:whole * size] * (clip["frames"] - whole)
+        return data
+
+    afilter = (f"atrim=start={song_start:.6f}:duration={length:.6f},asetpts=PTS-STARTPTS,"
+               f"afade=t=out:st={length - fade:.3f}:d={fade:.3f},apad=whole_dur={length:.6f}")
+    cmd = BASE + ["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+                  "-i", str(wav), "-map", "0:v", "-map", "1:a",
+                  "-vf", "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709,"
+                  f"fade=t=out:st={length - fade:.3f}:d={fade:.3f}", "-af", afilter,
+                  "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
+                  "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                  "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(dst)]
+    cmd.remove("-nostdin")
+    # ถอดรหัสล่วงหน้าแค่ไม่กี่คลิป กันแรมเต็ม
+    with tempfile.TemporaryFile() as err, ThreadPoolExecutor(2) as pool:
+        p = subprocess.Popen(**QUIET, args=cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err)
+        try:
+            queue, todo, done = [], iter(clips), 0
+            while True:
+                while len(queue) < 2 and (c := next(todo, None)) is not None:
+                    queue.append((c, pool.submit(decode, c)))
+                if not queue:
+                    break
+                c, fut = queue.pop(0)
+                data = fut.result()
+                if cancelled():
+                    raise MediaError("ยกเลิกการเรนเดอร์แล้ว")
+                p.stdin.write(data)
+                done += c["frames"]
+                progress(min(.99, done / total))
+            p.stdin.close()
+            code = p.wait()
+        except (BrokenPipeError, OSError):
+            code = p.wait() or 1
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        if code:
+            err.seek(0)
+            raise MediaError("เรนเดอร์ไม่สำเร็จ: " + err.read().decode("utf-8", "replace")[-400:])

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AMV Maker</title>
+<link rel="icon" type="image/png" href="/static/icon.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <strong class="brand">AMV Maker</strong>
+  <select id="projects" aria-label="เลือกโปรเจกต์"></select>
+  <button id="new">โปรเจกต์ใหม่</button>
+  <button id="delete" class="quiet">ลบโปรเจกต์นี้</button>
+  <span class="grow"></span><small id="version"></small>
+  <span id="renderbox" hidden>
+    <select id="height" aria-label="ความละเอียด"><option value="1080">1080p</option><option value="720">720p</option><option value="2160">4K</option></select>
+    <button id="render" class="main">เรนเดอร์วิดีโอ</button>
+  </span>
+</header>
+<div id="update" hidden><span id="updatetext"></span><button id="updatenow" class="main">อัปเดตเลย</button></div>
+<div id="job" hidden><span id="jobtext"></span><progress id="jobbar" max="1"></progress><button id="cancel">ยกเลิก</button></div>
+<div id="done" hidden><span id="donetext"></span><a id="download" class="button main">ดาวน์โหลด MP4</a></div>
+
+<main>
+  <aside id="side">
+    <h2>ไฟล์</h2>
+    <div id="files"></div>
+    <form id="options">
+      <h2>การตัดต่อ</h2>
+      <fieldset><legend>ความเร็วในการตัด</legend>
+        <div class="seg"><label><input type="radio" name="pace" value="slow"><span>ช้า</span></label><label><input type="radio" name="pace" value="normal"><span>ปกติ</span></label><label><input type="radio" name="pace" value="fast"><span>เร็ว</span></label></div>
+      </fieldset>
+      <fieldset><legend>ลำดับฉาก</legend>
+        <div class="seg"><label><input type="radio" name="order" value="story"><span>ตามเรื่อง</span></label><label><input type="radio" name="order" value="loose"><span>กึ่ง ๆ</span></label><label><input type="radio" name="order" value="mix"><span>คละฉาก</span></label></div>
+      </fieldset>
+      <label class="field">ฉากที่อยากเน้น <small>เวลาในอนิเมะ จะไปอยู่ในท่อนที่แรงที่สุด</small>
+        <input name="focus" placeholder="5:20-5:35, 12:04" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" id="blur"> เบลอซับที่ฝังในภาพ</label>
+      <label class="field">ช่วงในอนิเมะที่ไม่เอา <small>เช่น OP, ED, เครดิต</small>
+        <input name="skips" placeholder="1:00-2:30, 21:40-23:10" autocomplete="off"></label>
+      <div class="pair">
+        <label class="field">เริ่มเพลงที่ <input name="start" placeholder="0:00" autocomplete="off"></label>
+        <label class="field">จบที่ <input name="end" placeholder="จบเพลง" autocomplete="off"></label>
+      </div>
+      <label class="field">เลื่อนเนื้อเพลง (วินาที) <small>ใส่ค่าลบถ้าเนื้อขึ้นช้าไป</small>
+        <input name="lyric_offset" type="number" step="0.05" min="-60" max="60"></label>
+      <button id="plan" class="main wide" type="submit">จัดฉากให้เลย</button>
+      <p id="planhint" class="hint"></p>
+    </form>
+  </aside>
+
+  <section id="work">
+    <div id="stage">
+      <div id="screen"><video muted playsinline preload="auto"></video><video muted playsinline preload="auto"></video><p id="empty"></p><div id="blurbox" hidden title="ลากเพื่อย้าย ลากมุมเพื่อปรับขนาด"><i></i></div></div>
+      <div id="line" aria-live="off"></div>
+      <div id="transport">
+        <button id="play" disabled>เล่น</button><output id="clock">0:00.0 / 0:00.0</output><span id="bpm"></span>
+        <span class="grow"></span>
+        <button id="undo" disabled>ย้อนกลับ</button>
+        <label class="zoom">ซูม <input id="zoom" type="range" min="24" max="180" value="64"></label>
+      </div>
+    </div>
+    <form id="command" hidden>
+      <input id="say" aria-label="พิมพ์คำสั่ง" placeholder="พิมพ์สั่งได้เลย เช่น เบลอซับ, เน้นฉาก 5:20-5:35" autocomplete="off" maxlength="300"><button>สั่ง</button><output id="reply"></output>
+    </form>
+    <div id="inspector" hidden>
+      <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div>
+      <div class="tools">
+        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="star">เน้นฉากนี้</button><button id="noblur" hidden>ไม่เบลอคลิปนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+      </div>
+      <label class="slip">จุดเริ่มในฉาก <input id="slip" type="range"></label>
+    </div>
+    <div id="scroll" hidden tabindex="0" aria-label="ไทม์ไลน์"><div id="track">
+      <div id="lyrics"></div><svg id="wave" preserveAspectRatio="none"><path/></svg><div id="beats"></div><div id="clips"></div><div id="head"></div>
+    </div></div>
+  </section>
+</main>
+
+<dialog id="gallery"><div class="topbar"><strong>เลือกฉาก</strong><span class="hint">ฉากสีจางสั้นเกินไปสำหรับช่องนี้</span><span class="grow"></span><label><input type="checkbox" id="unused"> เฉพาะที่ยังไม่ใช้</label><button id="closegallery">ปิด</button></div><div id="shots"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<audio id="song" preload="auto"></audio>
+<script src="/static/app.js"></script>
+</body>
+</html>

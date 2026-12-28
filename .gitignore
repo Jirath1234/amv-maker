@@ -1,0 +1,8 @@
+.venv/
+projects/
+__pycache__/
+.window/
+app.log
+*.zip
+.update/
+.backup/

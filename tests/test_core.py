@@ -1,0 +1,109 @@
+"""รัน: python tests/test_core.py  (ตรวจความแม่นของบีต คัต เนื้อเพลง และผลเรนเดอร์)"""
+import json, subprocess, sys, tempfile, time
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import analyze, edit, media
+
+d = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
+if not (d / "truth.json").exists():
+    subprocess.run([sys.executable, str(Path(__file__).with_name("make_fixture.py")), str(d)], check=True)
+truth = json.loads((d / "truth.json").read_text())
+
+media.to_wav(d / "song.wav", d / "conv.wav")
+song = analyze.analyze_song(media.read_mono(d / "conv.wav"))
+tb = np.array(truth["beats"]); B = [b for b in song["beats"] if tb[0] - .1 < b < tb[-1] + .1]
+err = np.array([np.min(np.abs(tb - b)) for b in B])
+off = np.array([(b - tb[np.argmin(np.abs(tb - b))]) for b in B])
+print("bpm", song["bpm"], "beat err max ms", (err * 1000).max().round(1), "bias ms", round(off.mean() * 1000, 1))
+assert err.max() < .035 and abs(off.mean()) < .012
+
+info = media.probe(d / "episode.mkv"); v = info["video"]; fps = float(edit.Fraction(v["fps"]))
+t0 = time.time(); data = media.scan_video(d / "episode.mkv", d / "proxy.mp4", v["fps"], info["duration"], lambda x: None)
+shots = analyze.find_shots(*data, fps)
+starts, true = {s["a"] for s in shots}, set(truth["cuts"])
+inside = [c for c in true for s in shots if s["a"] < c < s["z"]]
+print("frames", len(data[0]), truth["cuts"][-1], "shots", len(shots), "wrong starts", len(starts - true), "missed cuts", len(inside), "scan s", round(time.time() - t0, 1))
+assert not inside and len(starts - true) <= 2
+
+lyr = analyze.parse_lyrics((d / "lyrics.lrc").read_text("utf-8"))
+assert [l["hook"] for l in lyr] == [False, False, True, True, False]
+srt = analyze.parse_lyrics("1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>สวัสดี</i>\r\nโลก\r\n\r\n2\r\n00:01:00,000 --> 00:01:02,250\r\nb\r\n")
+assert srt[0]["t"] == 1.5 and srt[0]["text"] == "สวัสดี โลก" and srt[1]["end"] == 62.25, srt
+assert [r["t"] for r in analyze.parse_lyrics("[offset:+500]\n[00:10.00][01:10.5]a")] == [9.5, 70.0]
+
+P = {"video": v, "shots": shots, "song": song, "lyrics": lyr, "banned": [],
+     "options": {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [[0, 20]]}}
+for pace in edit.PACE:
+    P["options"]["pace"] = pace
+    clips = edit.make_edit(P, seed=1)
+    assert clips[0]["at"] == 0 and all(a["at"] + a["frames"] == b["at"] for a, b in zip(clips, clips[1:]))
+    assert sum(c["frames"] for c in clips) == round(song["duration"] * fps)
+    at = np.array([c["at"] / fps for c in clips])
+    onbeat = np.mean([np.min(np.abs(tb - t)) < .045 for t in at[1:]])
+    lyric = max(np.min(np.abs(at - t)) for t in truth["lyrics"])
+    byid = {s["id"]: s for s in shots}
+    assert all(byid[c["shot"]]["a"] <= c["src"] and c["src"] + c["frames"] <= byid[c["shot"]]["z"] for c in clips)
+    assert all(byid[c["shot"]]["a"] >= 20 * fps - 1 for c in clips)
+    L = [c["frames"] / fps for c in clips]
+    calm = np.mean([l for l, t in zip(L, at) if t < 20]); hot = np.mean([l for l, t in zip(L, at) if 27 < t < 48])
+    print(pace, "clips", len(clips), "unique", len({c["shot"] for c in clips}), "on-beat", round(onbeat, 2), "lyric gap max", round(lyric, 3), "calm/hot s", round(calm, 2), round(hot, 2))
+    assert onbeat > .95 and lyric < .12 and hot < calm
+    n = edit.swap(P, clips, 3, []); assert n["shot"] != clips[3]["shot"] and n["at"] == clips[3]["at"]
+
+# ฉากที่สั่งเน้นต้องโผล่ และอยู่ในท่อนที่แรง (25-50 วิ)
+import command
+P["clips"] = edit.make_edit(P, seed=1)
+base = {**P["options"], "pace": "normal", "focus": [], "blur": None}
+pickd = [s for s in shots if s["a"] > 500 and 1 < (s["z"] - s["a"]) / fps][5:8]
+P["options"] = {**base, "focus": [[s["a"] / fps, s["z"] / fps] for s in pickd]}
+for seed in range(5):
+    clips = edit.make_edit(P, seed=seed)
+    assert all(a["at"] + a["frames"] == b["at"] for a, b in zip(clips, clips[1:]))
+    where = [c["at"] / fps for c in clips if c["shot"] in {s["id"] for s in pickd}]
+    assert {s["id"] for s in pickd} <= {c["shot"] for c in clips} and all(23 < t < 51 for t in where), where
+def cmd(t): return command.run(t, dict(base), P, 2)
+assert cmd("เบลอซับอังกฤษให้หน่อย")[0]["blur"]["y"] > .7 and cmd("เบลอซับด้านบน")[0]["blur"]["y"] < .1
+assert command.run("เลิกเบลอ", {**base, "blur": {"x": 0}}, P, 0)[0]["blur"] is None
+assert cmd("เน้นฉาก 1:20 ถึง 1:35")[0]["focus"] == [[80, 95]] and cmd("เน้นฉากนาทีที่ 2 เป็นพิเศษ")[0]["focus"] == [[120, 120.1]]
+assert len(cmd("เน้นฉากต่อสู้")[0]["focus"]) == 10 and len(cmd("เน้นฉากนี้")[0]["focus"]) == 1 and len(cmd("เน้นคลิป 5")[0]["focus"]) == 1
+assert cmd("เน้นฉากที่พระเอกร้องไห้")[2] is False and cmd("เน้นฉาก 99:00")[2] is False and cmd("ฮัลโหล")[2] is None
+assert cmd("ไม่เอา 1:00-2:30")[0]["skips"][-1] == [60, 150] and cmd("ไม่ใช้ฉากนี้")[3] == "ban"
+assert cmd("ตัดเร็วขึ้นและเรียงตามเรื่อง")[0]["pace"] == "fast" and cmd("ตัดเร็วขึ้นและเรียงตามเรื่อง")[0]["order"] == "story"
+assert cmd("เริ่มเพลงที่ 0:20")[0]["start"] == 20 and cmd("เลื่อนเนื้อเพลง -0.3")[0]["lyric_offset"] == -.3
+P["options"] = base
+
+P["options"].update(start=20, end=45, pace="normal")
+clips = edit.make_edit(P, seed=2); t0 = time.time()
+media.render(d / "episode.mkv", d / "conv.wav", d / "out.mp4", v, clips, 20, 720, lambda x: None, lambda: False)
+out = media.probe(d / "out.mp4")
+# ตรวจภาพทุกเฟรมที่เรนเดอร์ เทียบกับเฟรมต้นฉบับที่ตั้งใจใช้
+def small(path, matrix):
+    r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(path), "-vf", f"scale=64:36:flags=area:in_color_matrix={matrix},format=rgb24", "-f", "rawvideo", "-"], capture_output=True)
+    return np.frombuffer(r.stdout, np.uint8).reshape(-1, 36, 64, 3).astype(float)
+R, S = small(d / "out.mp4", "bt709"), small(d / "episode.mkv", "bt601")
+want = np.concatenate([np.arange(c["src"], c["src"] + c["frames"]) for c in clips])
+e = np.abs(R - S[want]).mean((1, 2, 3))[:-26]
+print("render", out["duration"], out["video"], "frames", len(R), len(want), "pixel err max", e.max().round(2), "sec", round(time.time() - t0, 1))
+assert len(R) == len(want) and e.max() < 4 and abs(out["duration"] - 25) < .06
+# เสียงในไฟล์ผลลัพธ์ต้องตรงกับเพลงต้นฉบับ
+a, b = media.read_mono(d / "out.mp4"), media.read_mono(d / "conv.wav")[20 * 22050:]
+x, y = np.abs(a[:22050 * 8]), np.abs(b[:22050 * 8]); N = 2 ** 19
+lag = int(np.argmax(np.fft.irfft(np.fft.rfft(x - x.mean(), N) * np.conj(np.fft.rfft(y - y.mean(), N)))))
+lag = lag - N if lag > N / 2 else lag
+print("audio lag ms", round(lag / 22.05, 1)); assert abs(lag / 22.05) < 5
+# เบลอ: ในกรอบเปลี่ยน นอกกรอบเหมือนเดิม คลิปที่ปิดเบลอไม่ถูกแตะ
+sub_src = d / "sub.mkv"
+if not sub_src.exists():
+    subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=4", "-crf", "12", str(sub_src)], check=True)
+sv = media.probe(sub_src)["video"]
+two = [{"at": 0, "frames": 24, "src": 0, "shot": 0}, {"at": 24, "frames": 48, "src": 24, "shot": 0, "noblur": True}]
+def big(blur):
+    media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, two, 0, 720, lambda x: None, lambda: False, blur)
+    r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+    return np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
+A, B = big(None), big({"x": .1, "y": .75, "w": .8, "h": .2}); D = np.abs(A - B)
+inside, above, skipped = D[5, 560:670, 160:1100].mean(), D[5, :530].mean(), D[30:45].mean()
+print("blur inside", inside.round(1), "outside", above.round(2), "noblur clip", skipped.round(2))
+assert inside > 8 and above < 1 and skipped < 1
+print("ผ่านทั้งหมด")
