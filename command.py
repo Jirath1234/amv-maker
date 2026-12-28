@@ -133,7 +133,7 @@ def run(text, o, p, clip):
     if re.search(r"ย้อนกลับ|undo", s):
         return o, "ย้อนกลับแล้ว", False, "undo"
     if re.search(r"(เปลี่ยน|สุ่ม|สลับ).*(นี้)", s):
-        return o, "กำลังหาฉากใหม่ให้คลิปนี้", False, "swap"
+        return o, "เลือกฉากที่ชอบจากแถวด้านล่างได้เลย", False, "swap"
 
     done = []
     if "เร็ว" in s:

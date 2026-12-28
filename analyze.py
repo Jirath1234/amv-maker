@@ -4,6 +4,7 @@ import re
 import numpy as np
 
 SR, HOP, WIN = 22050, 256, 1024
+MATCH = .35   # เพลงเดียวกันได้ราว 0.5-1 เพลงอื่นไม่ถึง 0.25
 
 
 # ---------- เพลง ----------
@@ -108,6 +109,65 @@ def analyze_song(y):
             "downbeat": phase, "energy": [round(float(e), 3) for e in energy],
             "onsets": [round(i * HOP / SR + .008, 3) for i in strong],
             "peaks": [round(float(p / (peaks.max() + 1e-9)), 2) for p in peaks]}
+
+
+def _colour(y):
+    """สีเสียงแบบหยาบ: 24 ย่านความถี่ ราว 21 ครั้งต่อวินาที หักค่าเฉลี่ยรอบ ๆ ออก ความดังเบาจึงไม่มีผล"""
+    hop, win = 1024, 2048
+    y = np.concatenate([y, np.zeros(win, np.float32)])
+    frames = np.lib.stride_tricks.sliding_window_view(y, win)[::hop]
+    edges = np.unique(np.round(np.geomspace(6, win // 2, 25)).astype(int))
+    window, out = np.hanning(win).astype(np.float32), []
+    for i in range(0, len(frames), 2000):
+        mag = np.abs(np.fft.rfft(frames[i:i + 2000] * window, axis=1))
+        out.append(np.log(1e-3 + np.add.reduceat(mag, edges[:-1], axis=1) / np.diff(edges)))
+    b = np.concatenate(out)
+    k = 43
+    total = np.cumsum(np.pad(b, ((k // 2 + 1, k // 2), (0, 0)), "edge"), axis=0)
+    b = b - (total[k:] - total[:-k]) / k
+    return b.astype(np.float32), SR / hop
+
+
+def find_song(song_y, video_y):
+    """หาว่าเพลงนี้ดังอยู่ช่วงไหนของอนิเมะ (คือ OP/ED นั่นเอง) คืน [[เริ่ม, จบ]] เป็นวินาที
+
+    ไล่เทียบเพลงทีละ 10 วินาที ช่วงที่นับต้องตรงกันหลายท่อนติดกันที่ระยะเลื่อนเดียวกัน เพลงที่แค่จังหวะคล้ายจึงไม่ติด"""
+    a, rate = _colour(song_y)
+    v, _ = _colour(video_y)
+    n = int(10 * rate)
+    step = n // 2
+    if len(v) < 2 * n or len(a) < n:
+        return []
+    fft = 2 ** int(np.ceil(np.log2(len(v) + n)))
+    V = np.fft.rfft(v, fft, axis=0)
+    power = np.cumsum(np.r_[0, (v.astype(np.float64) ** 2).sum(1)])
+    power = np.sqrt(np.maximum(1e-3, power[n:] - power[:-n]))
+    hits = {}
+    for s in range(0, len(a) - n + 1, step):
+        w = a[s:s + n]
+        size = np.sqrt((w ** 2).sum())
+        if size < 1:
+            continue
+        ncc = np.fft.irfft((V * np.conj(np.fft.rfft(w, fft, axis=0))).sum(1), fft)[:len(power)] / (size * power)
+        for i in np.flatnonzero(ncc > MATCH):
+            if ncc[i] == ncc[max(0, i - 40):i + 41].max():
+                hits.setdefault(s // step, []).append(int(i))
+    runs = []   # [ท่อนล่าสุด, ระยะเลื่อน, เริ่ม, จบ, จำนวนท่อน]
+    for k in sorted(hits):
+        for i in hits[k]:
+            for r in runs:
+                if 0 < k - r[0] <= 3 and abs(i - k * step - r[1]) <= 3:
+                    r[0], r[3], r[4] = k, i + n, r[4] + 1
+                    break
+            else:
+                runs.append([k, i - k * step, i, i + n, 1])
+    out = []
+    for x, z in sorted((r[2] / rate, r[3] / rate) for r in runs if r[4] >= 3):
+        if out and x <= out[-1][1] + 10:
+            out[-1][1] = max(out[-1][1], z)
+        else:
+            out.append([x, z])
+    return [[round(float(x), 1), round(float(z), 1)] for x, z in out]
 
 
 # ---------- เนื้อเพลง ----------

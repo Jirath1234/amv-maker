@@ -165,6 +165,34 @@ def scan_subs(proxy, frames, progress):
     return np.concatenate(out)
 
 
+def grab_frames(proxy, wanted, w, h):
+    """ดึงหลายเฟรมจากไฟล์พรีวิวในรอบเดียว คืน array ตามลำดับเฟรม"""
+    want = sorted(set(wanted))
+    out = {}
+    for i in range(0, len(want), 60):      # แบ่งชุด กันคำสั่งยาวเกินที่ Windows รับได้
+        part = want[i:i + 60]
+        pick = "+".join(f"eq(n,{f - part[0]})" for f in part)
+        r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-i", str(proxy), "-an", "-vf",
+                           f"trim=start_frame={part[0]}:end_frame={part[-1] + 1},select='{pick}',scale={w}:{h}:force_original_aspect_ratio=decrease,"
+                           f"pad={w}:{h}:-1:-1,setsar=1,format=rgb24", "-fps_mode", "passthrough", "-frames:v", str(len(part)), "-f", "rawvideo", "-"],
+                           stdin=subprocess.DEVNULL, capture_output=True)
+        got = np.frombuffer(r.stdout, np.uint8)
+        got = got[:len(got) // (w * h * 3) * w * h * 3].reshape(-1, h, w, 3)
+        if not len(got):
+            raise MediaError("ดึงภาพจากวิดีโอไม่สำเร็จ")
+        out.update({f: got[min(k, len(got) - 1)] for k, f in enumerate(part)})
+    return out
+
+
+def jpeg(img):
+    h, w = img.shape[:2]
+    r = subprocess.run(**QUIET, args=[FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-i", "-",
+                                      "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-"], input=img.tobytes(), capture_output=True)
+    if r.returncode or not r.stdout:
+        raise MediaError("สร้างแผ่นภาพไม่สำเร็จ")
+    return r.stdout
+
+
 def grab_thumb(proxy, t, dst):
     _run(["-ss", f"{max(0, t):.3f}", "-i", str(proxy), "-frames:v", "1", "-vf", "scale=-2:120", "-q:v", "5", str(dst)], "สร้างภาพย่อ")
 

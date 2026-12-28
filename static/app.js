@@ -108,9 +108,10 @@ async function poll() {
   while (token === polling) {
     let n; try { n = await api('p/' + pid); } catch (e) { toast(e.message); await new Promise(r => setTimeout(r, 3000)); continue; }
     if (token !== polling) return;
-    const was = P.jobs; P.jobs = n.jobs; P.output = n.output;
+    const was = P.jobs; P.jobs = n.jobs; P.output = n.output; for (const k of ['ai_shots', 'ai_segs', 'ai_stale', 'translation', 'oped']) P[k] = n[k];
     if ((!P.shots && n.shots) || (!P.song && n.song)) { P.shots = n.shots; P.song = n.song; P.video = n.video; draw(); }
     if (was.render?.state === 'running' && n.jobs.render?.state === 'error') toast(n.jobs.render.error);
+    if (was.ai?.state === 'running' && n.jobs.ai?.state !== 'running') { toast(n.jobs.ai?.state === 'done' ? 'AI ดูฉากเสร็จแล้ว กด "จัดฉาก" เพื่อใช้ผลที่ได้' : n.jobs.ai?.error || 'AI หยุดทำงาน กดเริ่มอีกครั้งได้'); if (P.clips.length) drawInspector(); }
     drawFiles(); drawJob(); drawHint(); if (was.subs?.state === 'running' && n.jobs.subs?.state !== 'running') { subsKey = ''; loadSubs(); } else drawBlurHint();
     if (!Object.values(P.jobs).some(j => j.state === 'running')) return;
     await new Promise(r => setTimeout(r, 700));
@@ -154,6 +155,7 @@ async function planWith(options) {
   } finally { drawHint(); }
 }
 function drawHint() {
+  drawAI();
   $('#plan').disabled = !ready(); $('#plan').textContent = P.clips.length ? 'จัดฉากใหม่' : 'จัดฉากให้เลย';
   $('#planhint').textContent = !P.files.video || !P.files.song ? 'ใส่วิดีโอกับเพลงก่อน' : !ready() ? 'รอวิเคราะห์ไฟล์ให้เสร็จก่อน ตั้งค่ารอไว้ได้เลย' : !P.lyrics.length ? 'ใส่ไฟล์เนื้อเพลงที่มีเวลาด้วย คัตจะตรงกับท่อนร้องมากขึ้น' : P.clips.length ? 'กดซ้ำจะได้การเรียงฉากแบบใหม่ ถ้าไม่ชอบกดย้อนกลับได้' : '';
 }
@@ -198,11 +200,16 @@ function drawInspector() {
   $('#merge').disabled = sel === P.clips.length - 1; $('#split').disabled = c.frames < 12;
   $('#star').textContent = starred(s) ? 'เลิกเน้นฉากนี้' : 'เน้นฉากนี้';
   $('#bluroff').hidden = !P.options.blur.length; $('#bluroff').textContent = c.noblur || c.doblur ? 'กลับมาเบลออัตโนมัติ' : 'ปิดเบลออัตโนมัติคลิปนี้';
+  const a = range()[0], g = segAt(a + c.at / fps(), a + (c.at + c.frames) / fps()), about = P.ai_shots?.[s.id]?.d;
+  $('#meaning').hidden = !g?.meaning && !about;
+  $('#meaning').replaceChildren(...(g?.meaning ? [el('b', { textContent: 'เพลง: ' }), g.meaning + '  '] : []), ...(about ? [el('b', { textContent: 'ฉาก: ' }), about] : []));
+  if (ideasFor !== c.at + ':' + c.frames) hideIdeas(); else drawIdeas();
   const r = $('#slip'); r.min = s.a; r.max = Math.max(s.a, s.z - c.frames); r.value = c.src; r.disabled = +r.max <= +r.min;
 }
 function drawJob() {
-  const j = P.jobs.render, on = j?.state === 'running';
-  $('#job').hidden = !on; $('#render').disabled = on;
+  const j = P.jobs.render, on = j?.state === 'running', think = P.jobs.ai?.state === 'running' && P.jobs.ai;
+  $('#job').hidden = !on && !think; $('#render').disabled = on;
+  if (think && !on) { $('#jobtext').textContent = think.note || `AI กำลัง${think.progress < .75 ? 'ดูฉาก' : 'จับคู่ฉากกับเพลง'} ${Math.round(think.progress * 100)}%`; $('#jobbar').value = think.progress; }
   if (on) { $('#jobtext').textContent = `กำลังเรนเดอร์ ${Math.round(j.progress * 100)}%`; $('#jobbar').value = j.progress; }
   $('#done').hidden = on || !P.output;
   if (P.output) { $('#donetext').textContent = `วิดีโอพร้อมแล้ว · ${P.output.height}p · ${(P.output.size / 1e6).toFixed(0)} MB · เรนเดอร์เมื่อ ${new Date(P.output.at * 1000).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`; $('#download').href = `/api/p/${P.id}/download`; }
@@ -258,11 +265,31 @@ async function commit(clips, banned = P.banned, options = P.options) {
 }
 function showClip() { if (song.paused) seek(range()[0] + P.clips[sel].at / fps() + .001); }
 const askSwap = (clips, index, avoid = [], banned = P.banned) => api(`p/${P.id}/swap`, 'POST', { clips, index, avoid, banned });
-$('#swap').onclick = single(async () => {
-  const c = P.clips[sel], key = c.at + ':' + c.frames; (tried[key] ??= []).push(c.shot);
-  if (tried[key].length > 25) tried[key].shift();
-  const clips = [...P.clips]; clips[sel] = await askSwap(clips, sel, tried[key]); await commit(clips);
-});
+// ฉากอื่นที่เข้ากับช่องนี้ เสนอหลายอันให้เลือก แทนการสุ่มทีละอัน
+let ideas = [], ideasFor = '';
+const segAt = (a, z) => {   // ท่อนเพลงที่ทับกับคลิปนี้มากสุด
+  let best = null, most = 0; const d = P.options.lyric_offset;
+  for (const g of P.ai_segs || []) { const o = Math.min(z, g.end + d) - Math.max(a, g.t + d); if (o > most) { best = g; most = o; } } return best;
+};
+function hideIdeas() { ideas = []; ideasFor = ''; $('#ideas').hidden = true; }
+async function loadIdeas(more) {
+  const c = P.clips[sel], key = c.at + ':' + c.frames;
+  const seen = tried[key] = more ? tried[key] || [] : [c.shot];
+  let got = await api(`p/${P.id}/suggest`, 'POST', { clips: P.clips, index: sel, avoid: seen });
+  if (!got.length) throw Error('ไม่มีฉากอื่นที่ยาวพอสำหรับช่องนี้ ลองแบ่งคลิปก่อน');
+  if (got.some(x => seen.includes(x.shot))) tried[key] = [c.shot];   // ดูครบแล้ว วนกลับไปชุดแรก
+  tried[key].push(...got.map(x => x.shot)); ideas = got; ideasFor = key; drawIdeas(); $('#ideas').scrollLeft = 0;
+}
+function drawIdeas() {
+  const c = P.clips[sel]; $('#ideas').hidden = false;
+  $('#ideas').replaceChildren(...ideas.map(x => {
+    const about = P.ai_shots?.[x.shot]?.d || `นาทีที่ ${clockText(x.src / fps(), 0)}`;
+    const n = el('button', { className: 'idea' + (x.shot === c.shot ? ' cur' : ''), title: about }, el('img', { src: thumb(x.src + c.frames / 2), alt: '' }), el('small', { textContent: (x.fit >= .7 ? '★ ' : '') + about }));
+    n.onclick = single(async () => { const { noblur, doblur, boxes, ...keep } = P.clips[sel], clips = [...P.clips]; clips[sel] = { ...keep, shot: x.shot, src: x.src }; await commit(clips); });
+    return n;
+  }), el('button', { textContent: 'ดูชุดอื่น', onclick: single(() => loadIdeas(true)) }), el('button', { className: 'quiet', textContent: 'ซ่อน', onclick: hideIdeas }));
+}
+$('#swap').onclick = single(() => { stop(); return loadIdeas(ideasFor === P.clips[sel].at + ':' + P.clips[sel].frames); });
 $('#split').onclick = single(async () => {
   const c = P.clips[sel], F = fps(), a = range()[0], mid = c.at + c.frames / 2;
   const near = P.song.beats.map(t => Math.round((t - a) * F)).filter(f => f - c.at >= 5 && c.at + c.frames - f >= 5).sort((x, y) => Math.abs(x - mid) - Math.abs(y - mid))[0] ?? Math.round(mid);
@@ -427,16 +454,32 @@ $('#closegallery').onclick = () => $('#gallery').close();
 
 // ---------- เรนเดอร์และคีย์ลัด ----------
 $('#render').onclick = single(async () => { stop(); await api(`p/${P.id}/render`, 'POST', { height: +$('#height').value }); poll(); });
-$('#cancel').onclick = guard(() => api(`p/${P.id}/cancel`, 'POST'));
+$('#cancel').onclick = guard(() => api(`p/${P.id}/cancel/${P.jobs.render?.state === 'running' ? 'render' : 'ai'}`, 'POST'));
 document.onkeydown = e => {
-  if (e.target.matches('input:not([type=range],[type=radio],[type=checkbox]),select') || $('#gallery').open || $('#tap').open || !P?.clips.length) return;
+  if (e.target.matches('input:not([type=range],[type=radio],[type=checkbox]),select') || $('#gallery').open || document.querySelector('dialog[open]') || !P?.clips.length) return;
   if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) $('#play').click(); }
   else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); $('#undo').click(); }
   else if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input')) return;
   else if (e.code === 'KeyR') $('#swap').click();
   else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') { e.preventDefault(); stop(); select(Math.min(P.clips.length - 1, Math.max(0, sel + (e.code === 'ArrowLeft' ? -1 : 1)))); showClip(); $('#clips .sel').scrollIntoView({ inline: 'nearest', block: 'nearest' }); }
 };
-document.onkeyup = e => { if (e.code === 'Space' && e.target.matches('button') && P?.clips.length && !$('#gallery').open) e.preventDefault(); };
+document.onkeyup = e => { if (e.code === 'Space' && e.target.matches('button') && P?.clips.length && !document.querySelector('dialog[open]')) e.preventDefault(); };
+// ---------- AI ----------
+let hasKey = false;
+function drawAI() {
+  const on = P.jobs.ai?.state === 'running', done = P.ai_segs?.length;
+  $('#aiopen').textContent = on ? 'AI กำลังทำงาน' : done ? 'ให้ AI ดูใหม่' : 'ให้ AI ช่วยดู';
+  $('#aihint').textContent = !done ? 'ใช้ Gemini แบบฟรีได้ ต้องมี key ของตัวเอง' : P.ai_stale ? 'เนื้อเพลงหรือคำแปลเปลี่ยนแล้ว ให้ AI ดูใหม่จะตรงขึ้น' : 'AI ดูแล้ว กดจัดฉากใหม่เพื่อใช้ผล';
+  $('#keybox').hidden = hasKey; $('#keyok').hidden = !hasKey;
+  $('#aigo').disabled = !hasKey || !ready() || on;
+  $('#ainote').textContent = on ? 'กำลังทำงานอยู่' : !hasKey ? 'ใส่ key ก่อน' : !ready() ? 'รอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน' : !P.lyrics.length ? 'ยังไม่มีเนื้อเพลงที่มีเวลา AI จะรู้แค่ภาพรวม ใส่หรือเคาะเนื้อเพลงก่อนจะตรงกว่ามาก' : '';
+}
+$('#aiopen').onclick = guard(async () => { stop(); hasKey = (await api('key')).has; $('#translation').value = P.translation || ''; drawAI(); $('#ai').showModal(); });
+$('#aiclose').onclick = () => $('#ai').close();
+$('#keysave').onclick = single(async () => { hasKey = (await api('key', 'PUT', { key: $('#key').value })).has; $('#key').value = ''; drawAI(); toast('บันทึก key แล้ว'); });
+$('#keydrop').onclick = single(async () => { if (!confirm('ลบ key ออกจากเครื่องนี้ไหม?')) return; hasKey = (await api('key', 'DELETE')).has; drawAI(); });
+$('#aigo').onclick = single(async () => { await api(`p/${P.id}/ai`, 'POST', { translation: $('#translation').value }); $('#ai').close(); poll(); });
+
 // ---------- เคาะเวลาเนื้อเพลง ----------
 let tapRows = [], tapAt = 0, tapKey = '';
 const tapSong = $('#tapsong');

@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
 NEW, BACKUP = ROOT / ".update", ROOT / ".backup"
-KEEP = {"projects", ".venv", ".window", ".update", ".backup", ".git", "app.log"}   # ห้ามแตะของผู้ใช้
+KEEP = {"projects", ".venv", ".window", ".update", ".backup", ".git", "app.log", "settings.json"}   # ห้ามแตะของผู้ใช้
 VERSION_URL = "https://raw.githubusercontent.com/{repo}/main/VERSION"
 ZIP_URL = "https://codeload.github.com/{repo}/zip/refs/heads/main"
 QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
@@ -45,12 +45,16 @@ def number(v):
     return tuple(int(x) for x in v.split("."))
 
 
-def fetch(url, limit, timeout):
+def ssl_context():
     ctx = ssl.create_default_context()
     if sys.platform == "darwin":  # Python บน Mac บางตัวไม่มีใบรับรองมาให้
         from pip._vendor import certifi
         ctx.load_verify_locations(certifi.where())
-    with urllib.request.urlopen(url.format(repo=repo()), timeout=timeout, context=ctx if url.startswith("https") else None) as r:
+    return ctx
+
+
+def fetch(url, limit, timeout):
+    with urllib.request.urlopen(url.format(repo=repo()), timeout=timeout, context=ssl_context() if url.startswith("https") else None) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise UpdateError("ไฟล์อัปเดตใหญ่ผิดปกติ")

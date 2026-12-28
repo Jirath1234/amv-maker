@@ -1,4 +1,5 @@
 """เว็บทำ AMV ที่รันบนเครื่องตัวเอง: python app.py แล้วจะเปิดหน้าต่างแอปให้เอง"""
+import hashlib
 import http.client
 import io
 import json
@@ -20,6 +21,7 @@ if sys.stdout is None or sys.stderr is None:  # เปิดจากไอค�
 import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file
 
+import ai
 import analyze
 import command
 import desktop
@@ -33,6 +35,8 @@ PORT = int(os.environ.get("AMV_PORT", 8770))
 VIDEO_EXT = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".wmv", ".flv"}
 SONG_EXT = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mp4", ".webm"}
 DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": [], "blur_auto": True}
+
+AI_FIELDS = {"openings": None, "ai_shots": {}, "ai_segs": [], "ai_key": "", "translation": ""}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
@@ -74,6 +78,8 @@ def load(pid):
     if isinstance(o["blur"], dict):
         o["blur"] = [{"id": 1, **o["blur"]}]
     o["blur"] = o["blur"] or []
+    for k, v in AI_FIELDS.items():
+        p.setdefault(k, v)
     for c in p["clips"]:
         if c.get("noblur") is True:
             c["noblur"] = [b["id"] for b in o["blur"]]
@@ -102,7 +108,7 @@ def start_job(pid, kind, work):
         try:
             work(job)
             job.update(state="done", progress=1)
-        except media.MediaError as e:
+        except (media.MediaError, ai.AIError) as e:
             job.update(state="error", error=str(e))
         except Exception as e:  # แสดงในหน้าเว็บ ไม่ให้งานค้างเงียบ ๆ
             app.logger.exception("job %s", kind)
@@ -111,10 +117,17 @@ def start_job(pid, kind, work):
     threading.Thread(target=go, daemon=True).start()
 
 
+def ai_key(p):
+    """เปลี่ยนเมื่อเนื้อเพลงหรือคำแปลเปลี่ยน ใช้บอกว่าผลของ AI เก่าไปแล้ว"""
+    return hashlib.sha1(json.dumps([[(l["t"], l["text"]) for l in p["lyrics"]], p["translation"], p["files"].get("song")]).encode()).hexdigest()
+
+
 def public(p):
     out = {k: v for k, v in p.items() if k != "shots"}
     out["shots"] = [{k: s[k] for k in ("id", "a", "z", "rank")} for s in p["shots"]] if p["shots"] else None
-    out["jobs"] = {k: {x: j[x] for x in ("state", "progress", "error")} for (i, k), j in list(jobs.items()) if i == p["id"]}
+    out["ai_stale"] = bool(p["ai_segs"]) and p["ai_key"] != ai_key(p)
+    out["oped"] = sorted(edit.oped_ids(p)) if p["shots"] else []
+    out["jobs"] = {k: {x: j[x] for x in ("state", "progress", "error", "note") if x in j} for (i, k), j in list(jobs.items()) if i == p["id"]}
     return out
 
 
@@ -140,7 +153,7 @@ def create():
     pid = uuid.uuid4().hex[:12]
     (PROJECTS / pid / "thumbs").mkdir(parents=True)
     p = {"id": pid, "name": "AMV ใหม่", "created": time.time(), "files": {}, "options": dict(DEFAULTS),
-         "video": None, "shots": None, "song": None, "lyrics": [], "banned": [], "clips": [], "output": None}
+         "video": None, "shots": None, "song": None, "lyrics": [], "banned": [], "clips": [], "output": None, **AI_FIELDS}
     (PROJECTS / pid / "project.json").write_text(json.dumps(p, ensure_ascii=False), "utf-8")
     return jsonify(public(p))
 
@@ -175,7 +188,7 @@ def upload(pid, kind):
         abort(404)
     if ext not in (VIDEO_EXT if kind == "video" else SONG_EXT):
         return fail(f"ไม่รองรับไฟล์ {ext or 'ที่ไม่มีนามสกุล'}")
-    if running(pid, kind) or running(pid, "render") or (kind == "video" and running(pid, "subs")):
+    if running(pid, kind) or running(pid, "render") or running(pid, "ai") or (kind == "video" and running(pid, "subs")):
         return fail("ไฟล์เดิมกำลังถูกใช้งานอยู่ รอสักครู่แล้วลองใหม่", 409)
     size = request.content_length or 0
     if shutil.disk_usage(d).free < size * 1.2 + 5e8:
@@ -198,12 +211,12 @@ def upload(pid, kind):
     finally:
         tmp.unlink(missing_ok=True)
     p = load(pid)
-    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None}
+    change = {"files": {**p["files"], kind: name}, "clips": [], "output": None, "openings": None, "ai_segs": []}
     if kind == "video":
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         (d / "thumbs").mkdir()
         (d / "subs.npy").unlink(missing_ok=True)
-        save(pid, **change, video={**info["video"], "duration": info["duration"], "file": path.name}, shots=None, banned=[])
+        save(pid, **change, video={**info["video"], "duration": info["duration"], "file": path.name}, shots=None, banned=[], ai_shots={})
         start_job(pid, "video", lambda job: scan(pid, job))
     else:
         save(pid, **change, song=None, song_file=path.name, name=Path(name).stem[:80])
@@ -252,6 +265,82 @@ def listen(pid):
     d = folder(pid)
     media.to_wav(d / load(pid)["song_file"], d / "song.wav")
     save(pid, song=analyze.analyze_song(media.read_mono(d / "song.wav")))
+
+
+def openings(pid):
+    """ช่วงที่เพลงนี้ดังในอนิเมะ คิดครั้งเดียวแล้วจำไว้"""
+    p, d = load(pid), folder(pid)
+    if p["openings"] is None:
+        try:
+            found = analyze.find_song(media.read_mono(d / "song.wav"), media.read_mono(d / p["video"]["file"]))
+        except media.MediaError:   # วิดีโอไม่มีเสียง
+            found = []
+        p = save(pid, openings=found)
+    return p["openings"]
+
+
+# ---------- AI ----------
+@app.get("/api/key")
+def key_status():
+    return jsonify(has=bool(ai.get_key()))
+
+
+@app.put("/api/key")
+def key_save():
+    key = str(request.get_json().get("key", "")).strip()
+    if not re.fullmatch(r"[\w.-]{20,200}", key):
+        return fail("key ไม่ถูกต้อง ลองคัดลอกใหม่ให้ครบทั้งอัน")
+    try:
+        ai.models(key)
+    except ai.AIError as e:
+        return fail(str(e))
+    ai.set_key(key)
+    return jsonify(has=True)
+
+
+@app.delete("/api/key")
+def key_drop():
+    ai.set_key(None)
+    return jsonify(has=False)
+
+
+@app.post("/api/p/<pid>/ai")
+def ai_start(pid):
+    key = ai.get_key()
+    if not key:
+        return fail("ใส่ key ของ Gemini ก่อน")
+    if not ready(load(pid)):
+        return fail("ต้องรอวิเคราะห์วิดีโอและเพลงให้เสร็จก่อน", 409)
+    if running(pid, "ai"):
+        return fail("AI กำลังทำงานอยู่แล้ว", 409)
+    save(pid, translation=str(request.get_json().get("translation", "")).strip()[:8000])
+    start_job(pid, "ai", lambda job: ask_ai(pid, key, job))
+    return jsonify(ok=True)
+
+
+def ask_ai(pid, key, job):
+    d, p = folder(pid), load(pid)
+    fps = float(edit.Fraction(p["video"]["fps"]))
+    oped = openings(pid)
+    client = ai.Client(key, lambda: job["cancel"], lambda text: job.update(note=text))
+    todo = [s for s in p["shots"] if str(s["id"]) not in p["ai_shots"]]
+    if todo:
+        near = lambda s, k: s["a"] + int((s["z"] - s["a"]) * k)
+        frames = media.grab_frames(d / "proxy.mp4", [near(s, k) for s in todo for k in (.2, .8)], 240, 135)
+        sheets = []
+        for i in range(0, len(todo), ai.PER_SHEET):
+            part = todo[i:i + ai.PER_SHEET]
+            img = ai.make_sheet(part, np.array([[frames[near(s, .2)], frames[near(s, .8)]] for s in part]))
+            sheets.append(([s["id"] for s in part], media.jpeg(img)))
+        ai.describe(client, sheets, lambda found: save(pid, ai_shots={**load(pid)["ai_shots"], **found}),
+                    lambda x: job.update(progress=.05 + .7 * x))
+    job.update(progress=.75)
+    p = load(pid)
+    p["openings"] = oped
+    stamp = ai_key(p)
+    segs = ai.match(client, p["files"]["song"], ai.segments(p["song"], p["lyrics"]), p["shots"], p["ai_shots"], edit.oped_ids(p),
+                    p["translation"], fps, lambda x: job.update(progress=.75 + .24 * x))
+    save(pid, ai_segs=segs, ai_key=stamp)
 
 
 @app.post("/api/p/<pid>/retry/<kind>")
@@ -335,6 +424,7 @@ def plan(pid):
         p["banned"] = [int(i) for i in body.get("banned", [])]
     except (KeyError, TypeError, ValueError):
         return fail("ค่าที่ตั้งไว้ไม่ถูกต้อง ลองตรวจเวลาที่กรอกอีกครั้ง")
+    p["openings"] = openings(pid)
     clips = edit.make_edit(p)
     if not clips:
         return fail("ไม่เหลือฉากให้ใช้เลย ลองลดช่วงที่ข้าม หรือเลิกแบนบางฉาก")
@@ -411,6 +501,20 @@ def swap(pid):
     return jsonify(got) if got else fail("ไม่มีฉากอื่นที่ยาวพอสำหรับช่องนี้ ลองแบ่งคลิปก่อน")
 
 
+@app.post("/api/p/<pid>/suggest")
+def suggest(pid):
+    """ฉากที่น่าจะเข้ากับช่องนี้ ให้เลือกจากหลายอัน"""
+    body = request.get_json()
+    p = load(pid)
+    try:
+        clips, i = clean_clips(p, body["clips"]), int(body["index"])
+        if not 0 <= i < len(clips):
+            raise ValueError
+        return jsonify(edit.suggest(p, clips, i, [int(x) for x in body["avoid"]]))
+    except (KeyError, TypeError, ValueError):
+        return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
+
+
 @app.get("/media/<pid>/<name>")
 def serve(pid, name):
     if name not in ("proxy.mp4", "song.wav"):
@@ -476,10 +580,10 @@ def render(pid):
     return jsonify(ok=True)
 
 
-@app.post("/api/p/<pid>/cancel")
-def cancel(pid):
-    if (pid, "render") in jobs:
-        jobs[(pid, "render")]["cancel"] = True
+@app.post("/api/p/<pid>/cancel/<kind>")
+def cancel(pid, kind):
+    if (pid, kind) in jobs:
+        jobs[(pid, kind)]["cancel"] = True
     return jsonify(ok=True)
 
 

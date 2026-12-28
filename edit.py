@@ -68,6 +68,15 @@ def plan_cuts(song, lyrics, start, end, pace, cap):
     return cuts
 
 
+def oped_ids(p):
+    """ฉากจาก OP/ED: ช่วงที่เพลงนี้ดังในอนิเมะ รวมกับฉากที่ AI เห็นเครดิต"""
+    fps = float(Fraction(p["video"]["fps"]))
+    info = p.get("ai_shots") or {}
+    ids = {s["id"] for s in p["shots"] if info.get(str(s["id"]), {}).get("credit")
+           or any(a * fps <= (s["a"] + s["z"]) / 2 <= z * fps for a, z in p.get("openings") or [])}
+    return ids if len(ids) < .6 * len(p["shots"]) else set()   # ใส่มาแต่คลิป OP: ใช้ได้เต็มที่
+
+
 class Picker:
     def __init__(self, project, clips=(), seed=None):
         self.p = project
@@ -82,11 +91,18 @@ class Picker:
         self.story = {"story": 2.5, "loose": .8, "mix": 0}[o["order"]]
         self.rng = random.Random(seed)
         self.used = {}
+        self.info = project.get("ai_shots") or {}
+        shift = o["lyric_offset"]
+        self.segs = [{**g, "t": g["t"] + shift, "end": g["end"] + shift, "scores": {i: v for i, v in g["picks"]}}
+                     for g in project.get("ai_segs") or []]
+        self.oped = oped_ids(project)
+        self.oped_used, self.oped_max = 0, 10 ** 6
         for c in clips:
             self.use(c)
 
     def use(self, c):
         self.used.setdefault(c["shot"], []).append((c["src"], c["src"] + c["frames"]))
+        self.oped_used += c["shot"] in self.oped
 
     def window(self, shot, need, energy):
         """หาช่วงว่างในฉากที่ยังไม่ถูกใช้ คืนเฟรมเริ่ม หรือ None"""
@@ -106,12 +122,30 @@ class Picker:
         # ฉากเร็ว: ข้ามช่วงตั้งท่าไปเล็กน้อย
         return min(z, a + int((z - a) * .35 * energy))
 
-    def pick(self, need, energy, where, near=(), avoid=()):
-        """near = id ฉากข้างเคียง, avoid = id ฉากที่ไม่เอา"""
-        best = None
+    def fit(self, sid, a, z):
+        """0..1 ฉากนี้เข้ากับความหมายเพลงช่วงวินาที a-z แค่ไหน ตามที่ AI ให้คะแนน"""
+        best, share = None, 0
+        for g in self.segs:
+            o = min(z, g["end"]) - max(a, g["t"])
+            if o > share:
+                best, share = g, o
+        if best is None:
+            return 0
+        score = best["scores"].get(sid)
+        if score is not None:
+            return score / 10
+        return .25 if set(best["moods"]) & set(self.info.get(str(sid), {}).get("moods", [])) else 0
+
+    def rank(self, need, energy, where, near=(), avoid=(), when=None, count=1, strict=True):
+        """เรียงฉากที่เหมาะกับช่องนี้ near = ฉากข้างเคียง, avoid = ฉากที่ไม่เอา, when = ช่วงวินาทีในเพลง"""
+        smart = bool(self.segs) and when is not None
         for reuse in (False, True):
+            found = []
             for s in self.shots:
-                if s["id"] in avoid or (reuse and s["id"] in near):
+                sid = s["id"]
+                if sid in avoid or (reuse and sid in near):
+                    continue
+                if strict and sid in self.oped and self.oped_used >= self.oped_max:
                     continue
                 if reuse:
                     src = s["a"] + MARGIN if s["z"] - s["a"] - 2 * MARGIN >= need else None
@@ -119,19 +153,27 @@ class Picker:
                     src = self.window(s, need, energy)
                 if src is None:
                     continue
-                cost = abs(s["rank"] - energy) + self.story * abs(self.pos[s["id"]] - where)
-                cost += .35 * len(self.used.get(s["id"], [])) + self.rng.random() * .2
+                cost = abs(s["rank"] - energy) * (.5 if smart else 1)
+                cost += self.story * (.4 if smart else 1) * abs(self.pos[sid] - where)
+                cost += .35 * len(self.used.get(sid, [])) + self.rng.random() * (.1 if smart else .2)
+                info = self.info.get(str(sid), {})
+                cost += 1.5 * bool(info.get("weird")) + .8 * bool(info.get("credit")) + .4 * (sid in self.oped)
+                fit = self.fit(sid, *when) if smart else 0
+                cost -= 1.8 * fit
                 for n in near:
-                    if n == s["id"]:
+                    if n == sid:
                         cost += 1.5
                     elif n in self.byid:
                         gap = np.mean(np.abs(np.subtract(s["sig"], self.byid[n]["sig"])))
                         cost += max(0, 1 - gap / 14) * .8
-                if best is None or cost < best[0]:
-                    best = (cost, s["id"], int(src))
-            if best:
-                return {"shot": best[1], "src": best[2]}
-        return None
+                found.append((cost, sid, int(src), fit))
+            if found:
+                return [{"shot": i, "src": src, "fit": round(f, 2)} for _, i, src, f in sorted(found)[:count]]
+        return []
+
+    def pick(self, *args, **kw):
+        got = self.rank(*args, **kw) or self.rank(*args, **{**kw, "strict": False})
+        return {k: got[0][k] for k in ("shot", "src")} if got else None
 
 
 def focus_shots(shots, ranges, fps):
@@ -201,6 +243,7 @@ def make_edit(p, seed=None):
     grid = sorted({round((t - start) * fps) for t in cuts})
     beat_frames = [round((b - start) * fps) for b in p["song"]["beats"]]
     longest = max(usable_frames(s) for s in pk.shots)
+    pk.oped_max = max(1, round(.12 * len(grid)))   # มีฉาก OP/ED ได้นิดหน่อย
     slots, fixed = place_focus(p, pk, [(a, z) for a, z in zip(grid, grid[1:])], beat_frames, lyrics, start)
     slots = slots[::-1]
     out = []
@@ -212,7 +255,7 @@ def make_edit(p, seed=None):
             continue
         energy = energy_at(p["song"], lyrics, start + a / fps, start + z / fps)
         near = [c["shot"] for c in out[-3:]]
-        got = pk.pick(n, energy, (a + z) / 2 / grid[-1], near) if n <= longest else None
+        got = pk.pick(n, energy, (a + z) / 2 / grid[-1], near, when=(start + a / fps, start + z / fps)) if n <= longest else None
         if got is None and n > .8 * fps:
             # ไม่มีฉากยาวพอ: แบ่งช่องที่บีตใกล้กึ่งกลางที่สุด
             mid = _near([b for b in beat_frames if a + n * .25 <= b <= z - n * .25], (a + z) / 2) or (a + z) // 2
@@ -227,15 +270,20 @@ def make_edit(p, seed=None):
     return out
 
 
-def swap(p, clips, i, avoid):
-    """หาฉากใหม่ให้คลิปที่ i โดยไม่เอาฉากเดิมและฉากที่ลองไปแล้ว"""
+def suggest(p, clips, i, avoid=(), count=8):
+    """ฉากที่เข้ากับช่องที่ i เรียงจากเหมาะสุด ไม่เอาฉากเดิมและฉากใน avoid"""
     c = clips[i]
-    others = clips[:i] + clips[i + 1:]
-    pk = Picker(p, others)
+    pk = Picker(p, clips[:i] + clips[i + 1:])
     fps, (start, _) = float(pk.fps), song_range(p)
     a, z = start + c["at"] / fps, start + (c["at"] + c["frames"]) / fps
     near = [x["shot"] for x in clips[max(0, i - 2):i] + clips[i + 1:i + 3]]
     total = clips[-1]["at"] + clips[-1]["frames"]
     args = (c["frames"], energy_at(p["song"], shifted_lyrics(p), a, z), (c["at"] + c["frames"] / 2) / total, near)
-    got = pk.pick(*args, avoid=set(avoid) | {c["shot"]}) or pk.pick(*args, avoid={c["shot"]})
-    return {**c, **got} if got else None
+    return (pk.rank(*args, avoid=set(avoid) | {c["shot"]}, when=(a, z), count=count)
+            or pk.rank(*args, avoid={c["shot"]}, when=(a, z), count=count))
+
+
+def swap(p, clips, i, avoid):
+    """เปลี่ยนคลิปที่ i เป็นฉากที่เหมาะที่สุด"""
+    got = suggest(p, clips, i, avoid, 1)
+    return {**clips[i], "shot": got[0]["shot"], "src": got[0]["src"]} if got else None

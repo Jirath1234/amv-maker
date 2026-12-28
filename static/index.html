@@ -39,7 +39,7 @@
         <input name="focus" placeholder="5:20-5:35, 12:04" autocomplete="off"></label>
       <div class="field">เบลอซับอัตโนมัติทั้งเรื่อง<div class="adds"><button type="button" id="addlow" aria-pressed="false">ซับล่าง</button><button type="button" id="addtop" aria-pressed="false">ซับบน</button></div>
         <div class="seg" id="blurwhen"><label><input type="radio" name="blur_auto" value="1"><span>เฉพาะตอนมีซับ</span></label><label><input type="radio" name="blur_auto" value=""><span>ตลอด</span></label></div><small id="blurhint"></small><button type="button" id="areas" class="quiet under" hidden>ปรับบริเวณที่หาซับ</button></div>
-      <label class="field">ช่วงในอนิเมะที่ไม่เอา <small>เช่น OP, ED, เครดิต</small>
+      <label class="field">ช่วงในอนิเมะที่ไม่เอา <small>ฉาก OP/ED ที่ตรวจเจอ แอปจะใช้แค่นิดหน่อยอยู่แล้ว ไม่ต้องใส่ก็ได้</small>
         <input name="skips" placeholder="1:00-2:30, 21:40-23:10" autocomplete="off"></label>
       <div class="pair">
         <label class="field">เริ่มเพลงที่ <input name="start" placeholder="0:00" autocomplete="off"></label>
@@ -47,6 +47,7 @@
       </div>
       <label class="field">เลื่อนเนื้อเพลง (วินาที) <small>ใส่ค่าลบถ้าเนื้อขึ้นช้าไป</small>
         <input name="lyric_offset" type="number" step="0.05" min="-60" max="60"></label>
+      <div class="field">ให้ AI เลือกฉากตามความหมายเพลง<div class="adds"><button type="button" id="aiopen">ตั้งค่า AI</button></div><small id="aihint"></small></div>
       <button id="plan" class="main wide" type="submit">จัดฉากให้เลย</button>
       <p id="planhint" class="hint"></p>
     </form>
@@ -67,10 +68,11 @@
       <input id="say" aria-label="พิมพ์คำสั่ง" placeholder="พิมพ์สั่งได้เลย เช่น เบลอซับบนและล่าง, เน้นฉาก 5:20-5:35" autocomplete="off" maxlength="300"><button>สั่ง</button><output id="reply"></output>
     </form>
     <div id="inspector" hidden>
-      <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div>
+      <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div><p id="meaning" hidden></p>
       <div class="tools">
-        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+        <button id="swap">ฉากอื่นที่เข้ากัน</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
       </div>
+      <div id="ideas" hidden></div>
       <label class="slip">จุดเริ่มในฉาก <input id="slip" type="range"></label>
     </div>
     <div id="scroll" hidden tabindex="0" aria-label="ไทม์ไลน์"><div id="track">
@@ -80,6 +82,15 @@
 </main>
 
 <dialog id="gallery"><div class="topbar"><strong>เลือกฉาก</strong><span class="hint">ฉากสีจางสั้นเกินไปสำหรับช่องนี้</span><span class="grow"></span><label><input type="checkbox" id="unused"> เฉพาะที่ยังไม่ใช้</label><button id="closegallery">ปิด</button></div><div id="shots"></div></dialog>
+<dialog id="ai"><div class="topbar"><strong>ให้ AI เลือกฉากตามความหมายเพลง</strong><span class="grow"></span><button id="aiclose">ปิด</button></div>
+  <div class="page">
+    <div id="keybox"><label class="field" for="key">Gemini API key</label><div class="row"><input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="วาง key ที่นี่"><button id="keysave" class="main">บันทึก key</button><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">ขอ key ฟรีจาก Google AI Studio</a></div><small>key เก็บในไฟล์ settings.json ในเครื่องนี้เท่านั้น ใครได้ไฟล์นี้ไปจะใช้ key ได้ อย่าส่งต่อ</small></div>
+    <div id="keyok" class="row" hidden><span>มี key ในเครื่องนี้แล้ว</span><button id="keydrop" class="quiet">ลบ key</button></div>
+    <label class="field" for="translation">คำแปลเพลง (ถ้ามี) <small>ไม่ใส่ก็ได้ AI จะแปลจากเนื้อเพลงเอง แต่ถ้ามีคำแปลที่ชอบจะตีความได้ตรงกว่า</small></label>
+    <textarea id="translation" spellcheck="false" maxlength="8000"></textarea>
+    <small>แอปจะส่งภาพย่อของแต่ละฉาก เนื้อเพลง คำแปล และชื่อไฟล์เพลงไปให้ Google ไม่ส่งไฟล์วิดีโอหรือเสียง ถ้าใช้แบบฟรี Google อาจนำข้อมูลที่ส่งไปพัฒนาบริการของเขา</small>
+    <div class="row"><button id="aigo" class="main">ให้ AI ดูฉากและเนื้อเพลง</button><span id="ainote"></span></div>
+  </div></dialog>
 <dialog id="tap"><div class="topbar"><strong>เคาะเวลาเนื้อเพลง</strong><span class="grow"></span><button id="tapclose">ปิด</button></div>
   <div id="tapwrite"><label class="field" for="taptext">วางเนื้อเพลง บรรทัดละหนึ่งประโยค</label><textarea id="taptext" spellcheck="false"></textarea><div class="row"><button id="tapgo" class="main">ถัดไป</button><small>เวลาที่เคาะไว้จะยังอยู่ ถ้าบรรทัดนั้นไม่ได้แก้</small></div></div>
   <div id="tapplay" hidden>
