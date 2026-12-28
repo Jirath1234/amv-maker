@@ -21,17 +21,22 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr)}
 .file:hover,.file.over{border-color:var(--red);background:var(--raise)}.file.ok{border-style:solid;border-color:var(--line)}
 .file input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}.file:focus-within{outline:2px solid var(--gold)}
 .file b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.file progress{width:100%;height:6px;display:block;margin-top:6px}.file .bad{color:#ff9b80}
-.under{margin:-2px 0 10px;padding:3px 10px;font-size:13px}
+.under{display:inline-block;margin:-2px 6px 10px 0;padding:3px 10px;font-size:13px}
 form{margin-top:18px}fieldset{border:0;padding:0;margin:0 0 12px}legend,.field{padding:0;margin-bottom:4px}
 .field{display:block;margin-bottom:12px}.field input{display:block;width:100%;margin-top:4px}.field small{display:block}.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}.seg label{flex:1;position:relative}.seg input{position:absolute;opacity:0}
 .seg span{display:block;text-align:center;padding:5px;cursor:pointer;background:var(--raise)}.seg input:checked+span{background:var(--text);color:var(--bg);font-weight:600}.seg input:focus-visible+span{outline:2px solid var(--gold);outline-offset:-2px}
 #command{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;margin:0;padding:0 16px 10px}#say{flex:1;min-width:220px}#reply{flex-basis:100%;color:var(--teal);font-size:13.5px}#reply:empty{display:none}
 .adds{display:flex;gap:8px;margin-top:4px}.adds button{flex:1}#blurwhen{margin:8px 0 4px}
-.blurbox{position:absolute;border:1px dashed #fff;outline:1px dashed #000;cursor:move;touch-action:none}.blurbox.off{border-color:#fff9}.veil{position:absolute;pointer-events:none;backdrop-filter:blur(var(--b))}
-.blurbox i{position:absolute;right:-7px;bottom:-7px;width:16px;height:16px;border-radius:3px;background:var(--gold);cursor:nwse-resize}
-.blurbox span{position:absolute;left:4px;top:4px;display:flex;gap:4px}.blurbox button{font-size:12px;padding:0 7px;background:#191817e6}
-#screen.playing .blurbox{border-color:transparent;outline:0}#screen.playing .blurbox>:not(.veil){display:none}
+.adds [aria-pressed=true]{background:var(--text);color:var(--bg);font-weight:600}
+#blurs{position:absolute;inset:0;overflow:hidden;pointer-events:none}.veil{position:absolute;backdrop-filter:blur(var(--b))}
+.blurbox{position:absolute;pointer-events:auto;border:2px solid var(--gold);cursor:move;touch-action:none}.blurbox.area{border:2px dashed var(--teal)}
+.blurbox i{position:absolute;right:-2px;bottom:-2px;width:26px;height:26px;background:linear-gradient(135deg,transparent 50%,var(--gold) 50%);cursor:nwse-resize}.blurbox.area i{background:linear-gradient(135deg,transparent 50%,var(--teal) 50%)}
+.blurbox button{position:absolute;right:4px;top:4px;padding:0 9px;font-size:13px;background:#191817e6}.blurbox em{position:absolute;left:6px;top:4px;font-size:12.5px;font-style:normal;background:#191817e6;padding:0 7px;border-radius:4px;pointer-events:none}
+#tapwrite,#tapplay{display:flex;flex-direction:column;gap:10px;padding:14px 16px;flex:1;min-height:0}#taptext{flex:1;font:inherit;line-height:1.8;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px 12px;resize:none}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#tapsong{width:100%}#tapmark{padding:10px 22px}
+#taplines{flex:1;overflow:auto;margin:0;padding:0;list-style:none;border:1px solid var(--line);border-radius:6px}#taplines li{display:flex;gap:12px;align-items:center;padding:6px 12px;cursor:pointer;border-left:4px solid transparent}#taplines li:hover{background:var(--raise)}#taplines .next{border-color:var(--red);background:var(--raise);font-size:18px}#taplines .now{color:var(--gold)}
+#taplines time{width:64px;color:var(--dim);font-variant-numeric:tabular-nums}#taplines p{flex:1}#taplines button{padding:0 8px;font-size:12.5px}
 #planhint{margin-top:8px}
 #work{display:flex;flex-direction:column;min-height:0;min-width:0}
 #stage{flex:1;min-height:0;display:flex;flex-direction:column}

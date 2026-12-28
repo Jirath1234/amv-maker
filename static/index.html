@@ -37,8 +37,8 @@
       </fieldset>
       <label class="field">ฉากที่อยากเน้น <small>เวลาในอนิเมะ จะไปอยู่ในท่อนที่แรงที่สุด</small>
         <input name="focus" placeholder="5:20-5:35, 12:04" autocomplete="off"></label>
-      <div class="field">เบลอซับที่ฝังในภาพ<div class="adds"><button type="button" id="addlow">+ กรอบล่าง</button><button type="button" id="addtop">+ กรอบบน</button></div>
-        <div class="seg" id="blurwhen"><label><input type="radio" name="blur_auto" value="1"><span>เฉพาะตอนมีซับ</span></label><label><input type="radio" name="blur_auto" value=""><span>ตลอด</span></label></div><small id="blurhint"></small></div>
+      <div class="field">เบลอซับอัตโนมัติทั้งเรื่อง<div class="adds"><button type="button" id="addlow" aria-pressed="false">ซับล่าง</button><button type="button" id="addtop" aria-pressed="false">ซับบน</button></div>
+        <div class="seg" id="blurwhen"><label><input type="radio" name="blur_auto" value="1"><span>เฉพาะตอนมีซับ</span></label><label><input type="radio" name="blur_auto" value=""><span>ตลอด</span></label></div><small id="blurhint"></small><button type="button" id="areas" class="quiet under" hidden>ปรับบริเวณที่หาซับ</button></div>
       <label class="field">ช่วงในอนิเมะที่ไม่เอา <small>เช่น OP, ED, เครดิต</small>
         <input name="skips" placeholder="1:00-2:30, 21:40-23:10" autocomplete="off"></label>
       <div class="pair">
@@ -69,7 +69,7 @@
     <div id="inspector" hidden>
       <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div>
       <div class="tools">
-        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="addbox">+ เบลอจุดในคลิปนี้</button><button id="bluroff" hidden></button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
       </div>
       <label class="slip">จุดเริ่มในฉาก <input id="slip" type="range"></label>
     </div>
@@ -80,6 +80,15 @@
 </main>
 
 <dialog id="gallery"><div class="topbar"><strong>เลือกฉาก</strong><span class="hint">ฉากสีจางสั้นเกินไปสำหรับช่องนี้</span><span class="grow"></span><label><input type="checkbox" id="unused"> เฉพาะที่ยังไม่ใช้</label><button id="closegallery">ปิด</button></div><div id="shots"></div></dialog>
+<dialog id="tap"><div class="topbar"><strong>เคาะเวลาเนื้อเพลง</strong><span class="grow"></span><button id="tapclose">ปิด</button></div>
+  <div id="tapwrite"><label class="field" for="taptext">วางเนื้อเพลง บรรทัดละหนึ่งประโยค</label><textarea id="taptext" spellcheck="false"></textarea><div class="row"><button id="tapgo" class="main">ถัดไป</button><small>เวลาที่เคาะไว้จะยังอยู่ ถ้าบรรทัดนั้นไม่ได้แก้</small></div></div>
+  <div id="tapplay" hidden>
+    <audio id="tapsong" controls preload="auto"></audio>
+    <div class="row"><button id="tapmark" class="main">เริ่มร้องบรรทัดนี้ (Space)</button><button id="tapend">ร้องจบแล้ว (Enter)</button><button id="tapback">ย้อนหนึ่งบรรทัด (Backspace)</button><label>ความเร็ว <select id="taprate"><option value="1">ปกติ</option><option value="0.75">0.75 เท่า</option><option value="0.5">0.5 เท่า</option></select></label></div>
+    <small>กด Space ตอนเริ่มร้องแต่ละบรรทัด ส่วน Enter ใช้เมื่อร้องจบแล้วมีดนตรียาว ๆ ต่อ คลิกบรรทัดไหนก็ได้เพื่อกลับไปเคาะใหม่จากตรงนั้น</small>
+    <ol id="taplines"></ol>
+    <div class="row"><button id="tapsave" class="main">บันทึก</button><button id="tapedit">แก้เนื้อเพลง</button><span id="tapcount"></span></div>
+  </div></dialog>
 <div id="toast" role="status" hidden></div>
 <audio id="song" preload="auto"></audio>
 <script src="/static/app.js"></script>

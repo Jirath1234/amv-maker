@@ -168,12 +168,23 @@ def parse_lyrics(text):
             if words:
                 end = marks[i + 1][0] if i + 1 < len(marks) else t + 5
                 rows.append({"t": t, "end": min(end, t + 12), "text": words})
-    # ประโยคที่ร้องซ้ำ = น่าจะเป็นท่อนฮุก
+    return mark_hooks(rows)
+
+
+def mark_hooks(rows):
+    """ประโยคที่ร้องซ้ำ = น่าจะเป็นท่อนฮุก"""
     keys = [re.sub(r"[\W_]+", "", r["text"]).lower() for r in rows]
     for r, k in zip(rows, keys):
         r["hook"] = len(k) > 3 and keys.count(k) > 1
         r["t"], r["end"] = round(r["t"], 3), round(r["end"], 3)
     return rows
+
+
+def to_srt(rows, offset=0):
+    def clock(t):
+        ms = max(0, round((t + offset) * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    return "\n".join(f"{i}\n{clock(r['t'])} --> {clock(r['end'])}\n{r['text']}\n" for i, r in enumerate(rows, 1))
 
 
 # ---------- หาซับที่ฝังในภาพ ----------

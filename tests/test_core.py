@@ -71,6 +71,7 @@ assert ys(command.run("เบลอซับบนด้วย", cmd("เบล�
 assert ys(command.run("เลิกเบลอ", both, P, 0)) == [] and ys(command.run("เลิกเบลอด้านบน", both, P, 0)) == [.78]
 ass = analyze.parse_lyrics("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:12.50,0:00:15.00,Default,,0,0,0,,{\\k20}夜空,に\\Nx\nDialogue: 1,0:00:12.50,0:00:15.00,Default,,0,0,0,,夜空,に\\Nx\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no")
 assert cmd("เบลอซับตลอด")[0]["blur_auto"] is False and cmd("เบลอเฉพาะที่มีซับ")[0]["blur_auto"] is True
+assert cmd("เบลอคลิปนี้")[3] == "addbox" and cmd("ไม่เบลอฉากนี้")[3] == "bluroff"
 assert ass == [{"t": 12.5, "end": 15.0, "text": "夜空,に x", "hook": False}], ass
 assert cmd("เน้นฉาก 1:20 ถึง 1:35")[0]["focus"] == [[80, 95]] and cmd("เน้นฉากนาทีที่ 2 เป็นพิเศษ")[0]["focus"] == [[120, 120.1]]
 assert len(cmd("เน้นฉากต่อสู้")[0]["focus"]) == 10 and len(cmd("เน้นฉากนี้")[0]["focus"]) == 1 and len(cmd("เน้นคลิป 5")[0]["focus"]) == 1
@@ -123,6 +124,14 @@ r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), 
 C = np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
 hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 5)
 print("auto blur frames", hit.min(), hit.max()); assert (hit == np.arange(36, 46)).all()
+media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, [{**two[0], "boxes": [{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}]}, {"at": 24, "frames": 48, "src": 24, "shot": 0}],
+             0, 720, lambda x: None, lambda: False, [], None)
+r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+C = np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
+hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 5)
+print("clip box frames", hit.min(), hit.max()); assert (hit == np.arange(24)).all()
+srt = analyze.to_srt([{"t": 61.25, "end": 63.5, "text": "夜空"}], -.25)
+assert srt == "1\n00:01:01,000 --> 00:01:03,250\n夜空\n" and analyze.parse_lyrics(srt)[0]["t"] == 61
 g = np.zeros((40, 36, 40), np.uint8); g[10:20, 30:32, 15:22] = 20; g[30, 30:32, 15:22] = 20
 spans = analyze.sub_times(g, {"x": .08, "y": .78, "w": .84, "h": .21}, 6)
 assert len(spans) == 1 and spans[0][:2] == [54, 120] and spans[0][4] < .35 and spans[0][2] < 15 / 40 and spans[0][2] + spans[0][4] > 22 / 40, spans

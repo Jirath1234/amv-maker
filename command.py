@@ -48,6 +48,10 @@ def run(text, o, p, clip):
     byid = {x["id"]: x for x in p["shots"]}
 
     if re.search(r"เบลอ|blur|ซับ", s):
+        if "เบลอ" in s and re.search(r"(คลิป|ฉาก)นี้", s):
+            if off or "ไม่เบลอ" in s:
+                return o, "คลิปนี้จะไม่เบลอ", False, "bluroff"
+            return o, "วางกรอบเบลอในคลิปนี้แล้ว ลากให้ตรงจุดได้เลย คลิปอื่นไม่มีผล", False, "addbox"
         if re.search(r"ตลอด|ทุกคลิป|ทั้งเพลง", s):
             o["blur_auto"] = False
         elif re.search(r"อัตโนมัติ|ออโต้|auto|เฉพาะ|มีซับ", s):
@@ -62,7 +66,7 @@ def run(text, o, p, clip):
             if want and not any(is_top(b) == (box is TOP) for b in boxes):
                 boxes.append({"id": max([b["id"] for b in boxes], default=0) + 1, **box})
         o["blur"] = boxes
-        return o, ("จะเบลอเฉพาะตอนที่เจอซับ" if o["blur_auto"] else "เบลอตลอดทุกคลิป") + " ลากกรอบบนวิดีโอให้คลุมบริเวณซับได้เลย", False, None
+        return o, ("จะเบลอเฉพาะตอนที่เจอซับ" if o["blur_auto"] else "เบลอตลอดทุกคลิป") + " ถ้าคลิปไหนพลาด กด + เบลอจุดในคลิปนี้ เพื่อวางเองได้", False, None
 
     if re.search(r"เน้น|ไฮไลต์|ไฮไลท์|โฟกัส", s):
         if off:

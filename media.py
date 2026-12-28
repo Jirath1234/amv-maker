@@ -191,6 +191,7 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
 
         subs = ช่วงเฟรมและตำแหน่งตัวหนังสือที่เจอในแต่ละกรอบ (None = เบลอเต็มกรอบตลอดคลิป)"""
         a, z, areas = clip["src"], clip["src"] + clip["frames"], []
+        areas += [(b["x"], b["y"], b["w"], b["h"], "") for b in clip.get("boxes") or []]   # วางเองเฉพาะคลิปนี้
         for box in blur or []:
             if box["id"] in (clip.get("noblur") or []):
                 continue

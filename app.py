@@ -1,5 +1,6 @@
 """เว็บทำ AMV ที่รันบนเครื่องตัวเอง: python app.py แล้วจะเปิดหน้าต่างแอปให้เอง"""
 import http.client
+import io
 import json
 import os
 import re
@@ -270,6 +271,38 @@ def drop_lyrics(pid):
     return jsonify(public(save(pid, lyrics=[], files=files)))
 
 
+@app.put("/api/p/<pid>/lyrics")
+def put_lyrics(pid):
+    """เนื้อเพลงที่เคาะเวลาในแอป"""
+    p = load(pid)
+    if not p["song"]:
+        return fail("ต้องใส่เพลงก่อน", 409)
+    try:
+        rows = [(float(r["t"]), float(r["end"]), str(r["text"]).strip()[:300]) for r in request.get_json()["rows"][:1000]]
+        if not rows or any(not 0 <= a < z <= 86400 or not w for a, z, w in rows):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return fail("เวลาเนื้อเพลงไม่ถูกต้อง ลองเคาะบรรทัดที่เวลาสลับกันใหม่")
+    rows = analyze.mark_hooks([{"t": a, "end": z, "text": w} for a, z, w in sorted(rows)])
+    return jsonify(public(save(pid, lyrics=rows, files={**p["files"], "lyrics": "เนื้อเพลงที่เคาะในแอป"})))
+
+
+@app.get("/api/p/<pid>/lyrics.srt")
+def lyrics_srt(pid):
+    p = load(pid)
+    text = analyze.to_srt(p["lyrics"], p["options"]["lyric_offset"])
+    return send_file(io.BytesIO(text.encode("utf-8-sig")), mimetype="application/x-subrip", as_attachment=True,
+                     max_age=0, download_name=f"{p['name']}.srt")
+
+
+def clean_box(r):
+    b = {"id": int(r["id"]), **{k: float(r[k]) for k in "xywh"}}
+    if not all(0 <= b[k] <= 1 for k in "xywh"):
+        raise ValueError
+    b["w"], b["h"] = max(.02, b["w"]), max(.02, b["h"])
+    return {**b, "x": min(b["x"], 1 - b["w"]), "y": min(b["y"], 1 - b["h"])}
+
+
 def clean_options(raw):
     def num(v, lo, hi):
         v = float(v or 0)
@@ -281,9 +314,7 @@ def clean_options(raw):
          "skips": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw["skips"]][:20],
          "focus": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw.get("focus") or []][:60], "blur": [], "blur_auto": bool(raw.get("blur_auto", True))}
     for r in (raw.get("blur") or [])[:6]:
-        b = {"id": int(r["id"]), **{k: num(r[k], 0, 1) for k in "xywh"}}
-        b["w"], b["h"] = max(.02, b["w"]), max(.02, b["h"])
-        o["blur"].append({**b, "x": min(b["x"], 1 - b["w"]), "y": min(b["y"], 1 - b["h"])})
+        o["blur"].append(clean_box(r))
     if o["pace"] not in edit.PACE or o["order"] not in ("story", "loose", "mix"):
         raise ValueError
     return o
@@ -314,7 +345,8 @@ def clean_clips(p, raw):
     """คลิปต้องต่อกันสนิทตั้งแต่เฟรม 0 ยาวเท่าช่วงเพลงที่เลือก และอ้างถึงฉากที่มีจริง"""
     byid, at, out = {s["id"]: s for s in p["shots"]}, 0, []
     for c in raw:
-        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **{k: [int(x) for x in c[k]][:20] for k in ("noblur", "doblur") if c.get(k)}}
+        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **{k: [int(x) for x in c[k]][:20] for k in ("noblur", "doblur") if c.get(k)},
+             **({"boxes": [clean_box(b) for b in c["boxes"][:8]]} if c.get("boxes") else {})}
         s = byid[c["shot"]]
         if c["at"] != at or c["frames"] < 1 or not s["a"] <= c["src"] < s["z"]:
             raise ValueError
@@ -375,7 +407,7 @@ def swap(pid):
     except (KeyError, TypeError, ValueError):
         return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
     if got:  # ฉากใหม่ ไม่ใช้ค่าเบลอที่ตั้งไว้กับฉากเดิม
-        got = {k: v for k, v in got.items() if k not in ("noblur", "doblur")}
+        got = {k: v for k, v in got.items() if k not in ("noblur", "doblur", "boxes")}
     return jsonify(got) if got else fail("ไม่มีฉากอื่นที่ยาวพอสำหรับช่องนี้ ลองแบ่งคลิปก่อน")
 
 
