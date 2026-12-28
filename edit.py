@@ -5,7 +5,7 @@ from fractions import Fraction
 
 import numpy as np
 
-PACE = {"slow": 1.5, "normal": 1.0, "fast": .65}
+PACE = {"slow": 1.6, "normal": 1.0, "fast": .5}
 MARGIN = 2   # เว้นขอบฉากกี่เฟรม กันภาพฉากข้าง ๆ แลบเข้ามา
 
 
@@ -15,8 +15,10 @@ def _near(xs, t):
 
 
 def energy_at(song, lyrics, a, z):
+    """ความแรงของเพลงช่วง a-z มองกว้างออกไปอีกข้างละ 2 วินาที จังหวะตัดจะได้เปลี่ยนตามท่อน ไม่แกว่งทุกบีต"""
     e = song["energy"]
-    part = e[int(a * 2):max(int(a * 2) + 1, int(np.ceil(z * 2)))]
+    lo, hi = max(0, int((a - 2) * 2)), int(np.ceil((z + 2) * 2))
+    part = e[lo:max(lo + 1, hi)]
     v = float(np.mean(part)) if part else .5
     mid = (a + z) / 2
     if any(l["hook"] and l["t"] <= mid < l["end"] for l in lyrics):
@@ -24,36 +26,43 @@ def energy_at(song, lyrics, a, z):
     return v
 
 
-def plan_cuts(song, lyrics, start, end, pace):
-    """คืนเวลาจุดตัด: ต้นประโยคร้องต้องตัดเสมอ ที่เหลือเติมด้วยบีตตามความแรงของเพลง"""
-    beats = [b for b in song["beats"] if start < b < end]
-    bars = {b for i, b in enumerate(song["beats"]) if i % 4 == song["downbeat"]}
-    hard = {start: 3, end: 3}
+def plan_cuts(song, lyrics, start, end, pace, cap):
+    """คืนเวลาจุดตัด: ต้นประโยคร้องมาก่อน ที่เหลือเติมที่ต้นห้องหรือกลางห้องเพลง
+
+    cap = ความยาวฉากที่หาได้จริงในอนิเมะ (วินาที) วางช่องยาวกว่านี้ไปก็ต้องโดนผ่าอยู่ดี"""
+    speed = PACE[pace]
+    # บีต 1 ของห้องสำคัญสุด รองมาคือบีต 3 บีตอื่นใช้เฉพาะโหมดเร็ว
+    rank = {b: {0: 0, 2: 1}.get((i - song["downbeat"]) % 4, 2) for i, b in enumerate(song["beats"])}
+    beats = [b for b in song["beats"] if start < b < end and (rank[b] < 2 or pace == "fast")]
+    shortest = 1.3 * speed
+    hard = [start, end]
+    # ต้นประโยคก่อน แล้วค่อยท้ายท่อนที่ตามด้วยดนตรียาว ๆ
     marks = [l["t"] for l in lyrics]
     marks += [l["end"] for l, nxt in zip(lyrics, lyrics[1:] + [None]) if nxt is None or nxt["t"] - l["end"] > 2]
+    every = [b for b in song["beats"] if start < b < end]
     for t in marks:
         if not start + .4 < t < end - .4:
             continue
-        b, o = _near(beats, t), _near(song["onsets"], t)
+        b, o = _near(every, t), _near(song["onsets"], t)
         if b is not None and abs(b - t) <= .2:
             t = b
         elif o is not None and abs(o - t) <= .12:
             t = o
-        if min(abs(t - h) for h in hard) >= .4:
-            hard[t] = 1
+        if min(abs(t - h) for h in hard) >= shortest:
+            hard.append(t)
     points = sorted(hard)
     cuts = [start]
     for a, z in zip(points, points[1:]):
         t = a
         while True:
-            e = energy_at(song, lyrics, t, min(z, t + 2))
-            want = 4.0 * .25 ** e * PACE[pace]
+            want = 5.2 * .38 ** energy_at(song, lyrics, t, min(z, t + 4)) * speed   # ท่อนเบา ~5 วิ ท่อนแรง ~2 วิ
+            want = min(want, cap)
             if z - t < 1.6 * want:
                 break
-            opts = [b for b in beats if t + max(.35, .6 * want) <= b <= min(t + 1.6 * want, z - max(.35, .5 * want))]
+            opts = [b for b in beats if t + .65 * want <= b <= min(t + 1.5 * want, z - .6 * want)]
             if not opts:
                 break
-            t = min(opts, key=lambda b: abs(b - t - want) / want - (.25 if b in bars else 0))
+            t = min(opts, key=lambda b: abs(b - t - want) / want + .3 * rank[b])
             cuts.append(t)
         cuts.append(z)
     return cuts
@@ -186,8 +195,9 @@ def make_edit(p, seed=None):
         return []
     start, end = song_range(p)
     lyrics = shifted_lyrics(p)
-    cuts = plan_cuts(p["song"], lyrics, start, end, p["options"]["pace"])
     fps = float(pk.fps)
+    cap = max(1.5, float(np.percentile([usable_frames(s) for s in pk.shots], 75)) / fps)
+    cuts = plan_cuts(p["song"], lyrics, start, end, p["options"]["pace"], cap)
     grid = sorted({round((t - start) * fps) for t in cuts})
     beat_frames = [round((b - start) * fps) for b in p["song"]["beats"]]
     longest = max(usable_frames(s) for s in pk.shots)

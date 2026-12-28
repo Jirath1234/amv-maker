@@ -37,7 +37,7 @@
       </fieldset>
       <label class="field">ฉากที่อยากเน้น <small>เวลาในอนิเมะ จะไปอยู่ในท่อนที่แรงที่สุด</small>
         <input name="focus" placeholder="5:20-5:35, 12:04" autocomplete="off"></label>
-      <label class="check"><input type="checkbox" id="blur"> เบลอซับที่ฝังในภาพ</label>
+      <div class="field">เบลอซับที่ฝังในภาพ<div class="adds"><button type="button" id="addlow">+ กรอบล่าง</button><button type="button" id="addtop">+ กรอบบน</button></div></div>
       <label class="field">ช่วงในอนิเมะที่ไม่เอา <small>เช่น OP, ED, เครดิต</small>
         <input name="skips" placeholder="1:00-2:30, 21:40-23:10" autocomplete="off"></label>
       <div class="pair">
@@ -53,7 +53,7 @@
 
   <section id="work">
     <div id="stage">
-      <div id="screen"><video muted playsinline preload="auto"></video><video muted playsinline preload="auto"></video><p id="empty"></p><div id="blurbox" hidden title="ลากเพื่อย้าย ลากมุมเพื่อปรับขนาด"><i></i></div></div>
+      <div id="screen"><video muted playsinline preload="auto"></video><video muted playsinline preload="auto"></video><p id="empty"></p><div id="blurs"></div></div>
       <div id="line" aria-live="off"></div>
       <div id="transport">
         <button id="play" disabled>เล่น</button><output id="clock">0:00.0 / 0:00.0</output><span id="bpm"></span>
@@ -63,12 +63,12 @@
       </div>
     </div>
     <form id="command" hidden>
-      <input id="say" aria-label="พิมพ์คำสั่ง" placeholder="พิมพ์สั่งได้เลย เช่น เบลอซับ, เน้นฉาก 5:20-5:35" autocomplete="off" maxlength="300"><button>สั่ง</button><output id="reply"></output>
+      <input id="say" aria-label="พิมพ์คำสั่ง" placeholder="พิมพ์สั่งได้เลย เช่น เบลอซับบนและล่าง, เน้นฉาก 5:20-5:35" autocomplete="off" maxlength="300"><button>สั่ง</button><output id="reply"></output>
     </form>
     <div id="inspector" hidden>
       <div><strong id="cliptitle"></strong><span id="clipinfo"></span></div>
       <div class="tools">
-        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="star">เน้นฉากนี้</button><button id="noblur" hidden>ไม่เบลอคลิปนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
+        <button id="swap">สุ่มฉากอื่น</button><button id="pick">เลือกฉากเอง</button><button id="split">แบ่งครึ่ง</button><button id="merge">รวมกับคลิปถัดไป</button><button id="star">เน้นฉากนี้</button><button id="ban" class="quiet">ไม่ใช้ฉากนี้อีก</button>
       </div>
       <label class="slip">จุดเริ่มในฉาก <input id="slip" type="range"></label>
     </div>

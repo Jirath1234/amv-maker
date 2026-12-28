@@ -5,8 +5,9 @@ import re
 from edit import focus_shots
 
 T = r"(?:\d+:)?\d+:\d{1,2}(?:\.\d+)?"
-BLUR = {"x": .08, "y": .78, "w": .84, "h": .19}
-HELP = ("ยังไม่เข้าใจคำสั่งนี้ ลองพิมพ์แบบนี้: เบลอซับ, เน้นฉาก 5:20-5:35, เน้นฉากนี้, เน้นฉากแอ็กชัน, "
+BOTTOM = {"x": .08, "y": .78, "w": .84, "h": .19}
+TOP = {"x": .08, "y": .03, "w": .84, "h": .17}
+HELP = ("ยังไม่เข้าใจคำสั่งนี้ ลองพิมพ์แบบนี้: เบลอซับบนและล่าง, เน้นฉาก 5:20-5:35, เน้นฉากนี้, เน้นฉากแอ็กชัน, "
         "ไม่เอา 1:00-2:30, ตัดเร็วขึ้น, เรียงตามเรื่อง, เริ่มเพลงที่ 0:30")
 
 
@@ -47,16 +48,17 @@ def run(text, o, p, clip):
     byid = {x["id"]: x for x in p["shots"]}
 
     if re.search(r"เบลอ|blur|ซับ", s):
+        up, low = "บน" in s, "ล่าง" in s
+        boxes = list(o["blur"] or [])
+        is_top = lambda b: b["y"] + b["h"] / 2 < .5
         if off and "เบลอ" in s:
-            o["blur"] = None
-            return o, "เลิกเบลอแล้ว", False, None
-        box = dict(o["blur"] or BLUR)
-        if re.search(r"บน", s):
-            box.update(y=.03)
-        elif re.search(r"ล่าง", s):
-            box.update(y=BLUR["y"])
-        o["blur"] = box
-        return o, "เบลอบริเวณซับให้แล้วทุกคลิป ลากกรอบบนวิดีโอให้พอดีกับซับได้เลย", False, None
+            o["blur"] = [b for b in boxes if up != low and is_top(b) != up]
+            return o, "เลิกเบลอ" + ("ด้านบน" if up and not low else "ด้านล่าง" if low and not up else "") + "แล้ว", False, None
+        for want, box in ((up, TOP), (low or not up, BOTTOM)):
+            if want and not any(is_top(b) == (box is TOP) for b in boxes):
+                boxes.append({"id": max([b["id"] for b in boxes], default=0) + 1, **box})
+        o["blur"] = boxes
+        return o, "เบลอให้แล้ว ลากกรอบบนวิดีโอให้พอดีกับซับ คลิปไหนไม่มีซับกดปิดที่กรอบได้", False, None
 
     if re.search(r"เน้น|ไฮไลต์|ไฮไลท์|โฟกัส", s):
         if off:

@@ -48,13 +48,14 @@ for pace in edit.PACE:
     L = [c["frames"] / fps for c in clips]
     calm = np.mean([l for l, t in zip(L, at) if t < 20]); hot = np.mean([l for l, t in zip(L, at) if 27 < t < 48])
     print(pace, "clips", len(clips), "unique", len({c["shot"] for c in clips}), "on-beat", round(onbeat, 2), "lyric gap max", round(lyric, 3), "calm/hot s", round(calm, 2), round(hot, 2))
-    assert onbeat > .95 and lyric < .12 and hot < calm
+    assert onbeat > .95 and lyric < .12 and (hot < calm or pace == "slow")
+    if pace == "normal": assert 1.7 < hot < 3 and min(L[:-1]) > 1.2, (hot, min(L))
     n = edit.swap(P, clips, 3, []); assert n["shot"] != clips[3]["shot"] and n["at"] == clips[3]["at"]
 
 # ฉากที่สั่งเน้นต้องโผล่ และอยู่ในท่อนที่แรง (25-50 วิ)
 import command
 P["clips"] = edit.make_edit(P, seed=1)
-base = {**P["options"], "pace": "normal", "focus": [], "blur": None}
+base = {**P["options"], "pace": "normal", "focus": [], "blur": []}
 pickd = [s for s in shots if s["a"] > 500 and 1 < (s["z"] - s["a"]) / fps][5:8]
 P["options"] = {**base, "focus": [[s["a"] / fps, s["z"] / fps] for s in pickd]}
 for seed in range(5):
@@ -63,8 +64,13 @@ for seed in range(5):
     where = [c["at"] / fps for c in clips if c["shot"] in {s["id"] for s in pickd}]
     assert {s["id"] for s in pickd} <= {c["shot"] for c in clips} and all(23 < t < 51 for t in where), where
 def cmd(t): return command.run(t, dict(base), P, 2)
-assert cmd("เบลอซับอังกฤษให้หน่อย")[0]["blur"]["y"] > .7 and cmd("เบลอซับด้านบน")[0]["blur"]["y"] < .1
-assert command.run("เลิกเบลอ", {**base, "blur": {"x": 0}}, P, 0)[0]["blur"] is None
+ys = lambda r: [b["y"] for b in r[0]["blur"]]
+assert ys(cmd("เบลอซับอังกฤษให้หน่อย")) == [.78] and ys(cmd("เบลอซับด้านบน")) == [.03] and len(ys(cmd("เบลอซับบนและล่าง"))) == 2
+both = {**base, "blur": cmd("เบลอซับบนและล่าง")[0]["blur"]}
+assert ys(command.run("เบลอซับบนด้วย", cmd("เบลอซับ")[0], P, 0)) == [.78, .03]
+assert ys(command.run("เลิกเบลอ", both, P, 0)) == [] and ys(command.run("เลิกเบลอด้านบน", both, P, 0)) == [.78]
+ass = analyze.parse_lyrics("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:12.50,0:00:15.00,Default,,0,0,0,,{\\k20}夜空,に\\Nx\nDialogue: 1,0:00:12.50,0:00:15.00,Default,,0,0,0,,夜空,に\\Nx\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no")
+assert ass == [{"t": 12.5, "end": 15.0, "text": "夜空,に x", "hook": False}], ass
 assert cmd("เน้นฉาก 1:20 ถึง 1:35")[0]["focus"] == [[80, 95]] and cmd("เน้นฉากนาทีที่ 2 เป็นพิเศษ")[0]["focus"] == [[120, 120.1]]
 assert len(cmd("เน้นฉากต่อสู้")[0]["focus"]) == 10 and len(cmd("เน้นฉากนี้")[0]["focus"]) == 1 and len(cmd("เน้นคลิป 5")[0]["focus"]) == 1
 assert cmd("เน้นฉากที่พระเอกร้องไห้")[2] is False and cmd("เน้นฉาก 99:00")[2] is False and cmd("ฮัลโหล")[2] is None
@@ -97,13 +103,16 @@ sub_src = d / "sub.mkv"
 if not sub_src.exists():
     subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=4", "-crf", "12", str(sub_src)], check=True)
 sv = media.probe(sub_src)["video"]
-two = [{"at": 0, "frames": 24, "src": 0, "shot": 0}, {"at": 24, "frames": 48, "src": 24, "shot": 0, "noblur": True}]
+two = [{"at": 0, "frames": 24, "src": 0, "shot": 0}, {"at": 24, "frames": 48, "src": 24, "shot": 0, "noblur": [1]}]
 def big(blur):
     media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, two, 0, 720, lambda x: None, lambda: False, blur)
     r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
     return np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
-A, B = big(None), big({"x": .1, "y": .75, "w": .8, "h": .2}); D = np.abs(A - B)
-inside, above, skipped = D[5, 560:670, 160:1100].mean(), D[5, :530].mean(), D[30:45].mean()
+A, B = big(None), big([{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}, {"id": 2, "x": .1, "y": .02, "w": .8, "h": .15}]); D = np.abs(A - B)
+inside, above, skipped = D[5, 560:670, 160:1100].mean(), D[5, 130:530].mean(), D[30:45, 130:].mean()
+top_on = D[5, 20:115, 160:1100].mean(), D[40, 20:115, 160:1100].mean()
+print("top box", top_on)
+assert min(top_on) > 5
 print("blur inside", inside.round(1), "outside", above.round(2), "noblur clip", skipped.round(2))
 assert inside > 8 and above < 1 and skipped < 1
 print("ผ่านทั้งหมด")

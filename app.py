@@ -30,7 +30,7 @@ PROJECTS = Path(os.environ.get("AMV_PROJECTS", ROOT / "projects"))
 PORT = int(os.environ.get("AMV_PORT", 8770))
 VIDEO_EXT = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".wmv", ".flv"}
 SONG_EXT = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mp4", ".webm"}
-DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": None}
+DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": []}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
@@ -66,7 +66,16 @@ def folder(pid):
 
 def load(pid):
     with lock:
-        return json.loads((folder(pid) / "project.json").read_text("utf-8"))
+        p = json.loads((folder(pid) / "project.json").read_text("utf-8"))
+    # โปรเจกต์จากเวอร์ชันเก่ามีกรอบเบลอได้กรอบเดียว
+    o = p["options"] = {**DEFAULTS, **p["options"]}
+    if isinstance(o["blur"], dict):
+        o["blur"] = [{"id": 1, **o["blur"]}]
+    o["blur"] = o["blur"] or []
+    for c in p["clips"]:
+        if c.get("noblur") is True:
+            c["noblur"] = [b["id"] for b in o["blur"]]
+    return p
 
 
 def save(pid, **changes):
@@ -157,7 +166,7 @@ def upload(pid, kind):
         raw = request.stream.read(2_000_000)
         rows = analyze.parse_lyrics(analyze.decode_text(raw))
         if not rows:
-            return fail("ไม่พบเวลาในไฟล์เนื้อเพลง ต้องเป็น .lrc, .srt หรือ .vtt ที่มีเวลากำกับ เช่น [00:12.50]เนื้อร้อง")
+            return fail("ไม่พบเวลาในไฟล์เนื้อเพลง ต้องเป็น .lrc, .srt, .ass หรือ .vtt ที่มีเวลากำกับ เช่น [00:12.50]เนื้อร้อง")
         p = load(pid)
         return jsonify(public(save(pid, lyrics=rows, files={**p["files"], "lyrics": name})))
     if kind not in ("video", "song"):
@@ -240,11 +249,11 @@ def clean_options(raw):
     o = {"pace": raw["pace"], "order": raw["order"], "start": num(raw["start"], 0, 86400), "end": num(raw["end"], 0, 86400),
          "lyric_offset": num(raw["lyric_offset"], -60, 60),
          "skips": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw["skips"]][:20],
-         "focus": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw.get("focus") or []][:60], "blur": None}
-    if raw.get("blur"):
-        b = {k: num(raw["blur"][k], 0, 1) for k in "xywh"}
+         "focus": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw.get("focus") or []][:60], "blur": []}
+    for r in (raw.get("blur") or [])[:6]:
+        b = {"id": int(r["id"]), **{k: num(r[k], 0, 1) for k in "xywh"}}
         b["w"], b["h"] = max(.02, b["w"]), max(.02, b["h"])
-        o["blur"] = {**b, "x": min(b["x"], 1 - b["w"]), "y": min(b["y"], 1 - b["h"])}
+        o["blur"].append({**b, "x": min(b["x"], 1 - b["w"]), "y": min(b["y"], 1 - b["h"])})
     if o["pace"] not in edit.PACE or o["order"] not in ("story", "loose", "mix"):
         raise ValueError
     return o
@@ -275,7 +284,7 @@ def clean_clips(p, raw):
     """คลิปต้องต่อกันสนิทตั้งแต่เฟรม 0 ยาวเท่าช่วงเพลงที่เลือก และอ้างถึงฉากที่มีจริง"""
     byid, at, out = {s["id"]: s for s in p["shots"]}, 0, []
     for c in raw:
-        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **({"noblur": True} if c.get("noblur") else {})}
+        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **({"noblur": [int(x) for x in c["noblur"]][:20]} if c.get("noblur") else {})}
         s = byid[c["shot"]]
         if c["at"] != at or c["frames"] < 1 or not s["a"] <= c["src"] < s["z"]:
             raise ValueError

@@ -135,12 +135,16 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
           f"scale='trunc(min({w},{h}*dar)/2)*2':'trunc(min({h},{w}/dar)/2)*2':flags=lanczos:in_color_matrix={matrix}"
           f":out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p")
     pad = (f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
-    blurred = ""
-    if blur:  # เบลอเฉพาะกรอบซับ (สัดส่วนเทียบกับภาพจริง ไม่รวมขอบดำ)
-        x, y, bw, bh = (blur[k] for k in "xywh")
-        blurred = (f",split[m][n];[n]crop='max(4,trunc(iw*{bw:.4f}/2)*2)':'max(4,trunc(ih*{bh:.4f}/2)*2)'"
-                   f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h / 40:.1f}:steps=3[b];"
-                   f"[m][b]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'")
+    def blurred(clip):
+        """เบลอเฉพาะกรอบซับ (สัดส่วนเทียบกับภาพจริง ไม่รวมขอบดำ) ข้ามกรอบที่ปิดไว้ในคลิปนี้"""
+        out, off = "", clip.get("noblur") or []
+        for i, box in enumerate(b for b in blur or [] if b["id"] not in off):
+            x, y, bw, bh = (box[k] for k in "xywh")
+            out += (f",split[m{i}][n{i}];[n{i}]crop='max(4,trunc(iw*{bw:.4f}/2)*2)':'max(4,trunc(ih*{bh:.4f}/2)*2)'"
+                    f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h / 40:.1f}:steps=3[b{i}];"
+                    f"[m{i}][b{i}]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'")
+        return out
+
     size = w * h * 3 // 2
     total = sum(c["frames"] for c in clips)
     length = float(total / fps)
@@ -151,7 +155,7 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
             return b""
         ss = max(0.0, float((clip["src"] - Fraction(1, 4)) / fps))
         r = subprocess.run(**QUIET, args=BASE + ["-loglevel", "error", "-ss", f"{ss:.6f}", "-i", str(src), "-map", "0:v:0",
-                                   "-an", "-sn", "-vf", vf + ("" if clip.get("noblur") else blurred) + pad, "-frames:v", str(clip["frames"]), "-f", "rawvideo", "-"],
+                                   "-an", "-sn", "-vf", vf + blurred(clip) + pad, "-frames:v", str(clip["frames"]), "-f", "rawvideo", "-"],
                            stdin=subprocess.DEVNULL, capture_output=True)
         need, data = clip["frames"] * size, r.stdout
         if len(data) < size:

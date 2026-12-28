@@ -123,7 +123,7 @@ def decode_text(raw):
 
 
 def parse_lyrics(text):
-    """คืนรายการ {t, end, text, hook} เรียงตามเวลา รองรับ LRC / SRT / VTT"""
+    """คืนรายการ {t, end, text, hook} เรียงตามเวลา รองรับ LRC / SRT / VTT / ASS"""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     rows = []
     stamp = r"(?:(\d+):)?(\d{1,2}):(\d{1,2})[,.](\d{1,3})"
@@ -131,7 +131,19 @@ def parse_lyrics(text):
     def sec(h, m, s, f):
         return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(f) / 10 ** len(f)
 
-    if "-->" in text:
+    if re.search(r"^Dialogue:", text, re.M):
+        seen = set()
+        for m in re.finditer(r"^Dialogue:[^,]*,\s*(\d+):(\d+):(\d+)\.(\d+),\s*(\d+):(\d+):(\d+)\.(\d+),(?:[^,\n]*,){6}(.*)$", text, re.M):
+            g = m.groups()
+            words = "" if re.search(r"\\p[1-9]", g[8]) else re.sub(r"\{[^}]*\}", "", g[8])
+            words = re.sub(r"\\[Nnh]", " ", words).strip()
+            row = {"t": sec(*g[:4]), "end": sec(*g[4:8]), "text": words}
+            # ซับที่มีเอฟเฟกต์มักซ้อนบรรทัดเดิมหลายชั้น
+            if words and row["end"] - row["t"] > .3 and (row["t"], words) not in seen:
+                seen.add((row["t"], words))
+                rows.append(row)
+        rows.sort(key=lambda r: r["t"])
+    elif "-->" in text:
         for block in re.split(r"\n\s*\n", text):
             m = re.search(stamp + r"\s*-->\s*" + stamp + r"[^\n]*\n?(.*)", block, re.S)
             if m:
