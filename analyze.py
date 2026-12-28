@@ -248,7 +248,7 @@ def to_srt(rows, offset=0):
 
 
 # ---------- หาซับที่ฝังในภาพ ----------
-def _text_box(line, box_mid):
+def _text_box(line, box_mid, edges=None):
     """หาบรรทัดตัวหนังสือในหนึ่งภาพ คืน (คอลัมน์ซ้าย, ขวา, แถวบน, ล่าง) หรือ None"""
     best = None
     for need, k in ((9, 3), (18, 2)):                  # ประโยคปกติติดกัน 3 ช่อง หรือคำสั้น ๆ ที่เส้นชัด 2 ช่อง
@@ -257,8 +257,13 @@ def _text_box(line, box_mid):
             for group in np.split(cols, np.flatnonzero(np.diff(cols) > 3) + 1):   # เว้นวรรคได้ไม่เกิน 2 ช่อง
                 strong = line[r, group] >= need
                 run = max((len(x) for x in "".join("x" if v else " " for v in strong).split()), default=0)
-                # ซับบทพูดอยู่กึ่งกลางจอเสมอ ลายฉากหลังมักไม่
-                if run < k or abs((group[0] + group[-1] + 1) / 2 - box_mid) > 3:
+                # ซับบทพูดอยู่กึ่งกลางจอ ซับเพลงชอบชิดขอบซ้ายหรือขวา (ต้องยาวและแน่นกว่า) ลายฉากหลังมักไม่ใช่ทั้งสองแบบ
+                centred = abs((group[0] + group[-1] + 1) / 2 - box_mid) <= 3
+                if edges:
+                    ok = not centred and run >= 4 and strong.mean() > .5 and (edges[0] <= group[0] <= edges[0] + 4 or edges[1] - 4 <= group[-1] <= edges[1])
+                else:
+                    ok = centred and run >= k
+                if not ok:
                     continue
                 if best is None or line[r, group].sum() > best[0]:
                     best = (line[r, group].sum(), int(group[0]), int(group[-1]), int(r))
@@ -296,8 +301,59 @@ def _looks_like_sub(grid, i, j, x0, y0, x1, y1):
     return not (share < .35 and jitter > .2 and j - i < 12)
 
 
-def sub_times(grid, box, step):
-    """คืน [เฟรมเริ่ม, เฟรมจบ, x, y, w, h] ของซับแต่ละช่วง กรอบคลุมแค่ตัวหนังสือ"""
+PAD = 6   # เผื่อขอบดำของตัวหนังสือและขอบฟุ้งของเบลอ (พิกเซล ที่ภาพสูง 360)
+
+
+def _tight(masks, area):
+    """วัดขอบซับจริงทีละบรรทัดจากภาพขาวดำของช่วงที่ซับประโยคเดียวค้างอยู่ คืน [(x0, y0, x1, y1)] เป็นพิกเซล"""
+    x0, y0, x1, y1 = area
+    ink = masks[:, y0:y1, x0:x1].mean(0) >= .5          # ซับค้างที่เดิมตลอด ลายฉากหลังส่วนใหญ่ไม่
+    rows = ink.sum(1)
+    if rows.max(initial=0) < 4:
+        return []
+    # แยกบรรทัดตรงร่องที่แทบไม่มีเส้น (หางตัว g y อาจยื่นลงมานิดหน่อย)
+    on = rows > max(1, .12 * np.percentile(rows[rows > 0], 85))
+    ys = np.flatnonzero(on)
+    bands = [b for b in np.split(ys, np.flatnonzero(np.diff(ys) > 2) + 1) if len(b) >= 5]
+    lines = []
+    for i, b in enumerate(bands):
+        # กินพื้นที่ถึงครึ่งร่อง เพื่อเก็บหางตัวหนังสือและวรรณยุกต์
+        lo = max(b[0] - 7, (bands[i - 1][-1] + b[0]) // 2 if i else 0, 0)
+        hi = min(b[-1] + 8, (b[-1] + bands[i + 1][0]) // 2 + 1 if i + 1 < len(bands) else len(rows))
+        part = ink[lo:hi]
+        cols = np.flatnonzero(part.any(0))
+        words = np.split(cols, np.flatnonzero(np.diff(cols) > 22) + 1)
+        main = max(words, key=lambda c: part[:, c].sum())
+        ys = np.flatnonzero(part[:, main[0]:main[-1] + 1].sum(1) >= 2)
+        if main[-1] - main[0] >= 8 and len(ys):
+            lines.append((x0 + int(main[0]), y0 + lo + int(ys[0]), x0 + int(main[-1]) + 1, y0 + lo + int(ys[-1]) + 1, int(part[:, main].sum())))
+    most = max((l[4] for l in lines), default=0)
+    return [l[:4] for l in lines if l[4] > .12 * most]
+
+
+def _sentences(grid, i, j, area):
+    """แบ่งช่วงที่ซับต่อกันสนิทออกเป็นประโยค ดูจากหน้าตาซับที่เปลี่ยนไป"""
+    x0, y0, x1, y1 = area
+    g = grid[i:j + 1, y0:y1, x0:x1].astype(float)
+    change = np.abs(np.diff(g, axis=0)).sum((1, 2)) / (np.maximum(g[1:].sum((1, 2)), g[:-1].sum((1, 2))) + 1)
+    cuts = [0] + [int(k) + 1 for k in np.flatnonzero(change > .55)] + [len(g)]
+    return [(i + a, i + z - 1) for a, z in zip(cuts, cuts[1:])]
+
+
+def sub_times(grid, box, step, masks=None):
+    """คืน [เฟรมเริ่ม, เฟรมจบ, x, y, w, h] ของซับแต่ละช่วง กรอบคลุมแค่ตัวหนังสือ
+
+    ถ้ามี masks จะวัดขอบระดับพิกเซลและแยกกรอบทีละบรรทัด"""
+    out = _find_times(grid, box, step, masks, False)
+    # ซับชิดขอบหาแยกอีกรอบ จะได้ไม่แย่งกับซับกลางจอ ตัดอันที่ซ้ำกับของเดิม
+    for s in _find_times(grid, box, step, masks, True):
+        x, y = s[2] + s[4] / 2, s[3] + s[5] / 2
+        if not any(r[0] <= s[0] and s[1] <= r[1] and r[2] <= x <= r[2] + r[4] and r[3] <= y <= r[3] + r[5] for r in out):
+            out.append(s)
+    return sorted(out)
+
+
+def _find_times(grid, box, step, masks, side):
     _, rows, cols = grid.shape
     r0, r1 = int(box["y"] * rows), min(rows, int(np.ceil((box["y"] + box["h"]) * rows)))
     c0, c1 = int(box["x"] * cols), int(np.ceil((box["x"] + box["w"]) * cols))
@@ -308,7 +364,8 @@ def sub_times(grid, box, step):
     # กรอบที่ลากไว้นอกกลางจอ ให้ยึดกลางกรอบแทน
     mid = box["x"] + box["w"] / 2
     mid = (.5 if abs(mid - .5) < .15 else mid) * cols - c0
-    found = [(int(i), b) for i in np.flatnonzero((line >= 9).sum(2).max(1) >= 2) if (b := _text_box(line[i], mid))]
+    edges = side and (max(0, .02 * cols - c0), min(c1, .98 * cols) - c0 - 1)
+    found = [(int(i), b) for i in np.flatnonzero((line >= 9).sum(2).max(1) >= 2) if (b := _text_box(line[i], mid, edges))]
     groups = []
     for i, b in found:
         if groups and i - groups[-1][-1][0] <= 3:
@@ -326,6 +383,20 @@ def sub_times(grid, box, step):
         x0, y0, x1, y1 = max(0, x0 / cols), max(0, y0 / rows), min(1, x1 / cols), min(1, y1 / rows)
         first, last = grp[0][0] * step, grp[-1][0] * step
         if not _looks_like_sub(grid, grp[0][0], grp[-1][0], x0, y0, x1, y1):
+            continue
+        if masks:
+            H, W = masks(0, 1).shape[1:]
+            cells = (max(0, int(x0 * cols) - 1), max(0, int(y0 * rows) - 1), min(cols, int(np.ceil(x1 * cols)) + 1), min(rows, int(np.ceil(y1 * rows)) + 1))
+            area = cells[0] * W // cols, cells[1] * H // rows, cells[2] * W // cols, cells[3] * H // rows
+            parts = _sentences(grid, grp[0][0], grp[-1][0], cells)
+            # นับเฉพาะประโยคที่นิ่งเกินครึ่งวินาที และแต่ละบรรทัดสูงแบบตัวหนังสือ ไม่งั้นคือลายฉาก
+            fine = [[l for l in _tight(masks(i, j + 1), area) if l[3] - l[1] <= .14 * H] if j - i >= 2 else [] for i, j in parts]
+            for n, (i, j) in enumerate(parts):
+                # ช่วงเปลี่ยนประโยคสั้น ๆ วัดไม่ได้: ใช้กรอบของประโยคที่ติดกัน
+                lines = fine[n] or (j - i < 2 and (n and fine[n - 1] or n + 1 < len(fine) and fine[n + 1])) or []
+                for lx, ly, rx, ry in lines:
+                    lx, ly, rx, ry = max(0, lx - PAD) / W, max(0, ly - PAD) / H, min(W, rx + PAD) / W, min(H, ry + PAD) / H
+                    out.append([max(0, i * step - step), j * step + step, *(round(float(v), 4) for v in (lx, ly, rx - lx, ry - ly))])
             continue
         out.append([max(0, first - step), last + step, *(round(float(v), 4) for v in (x0, y0, x1 - x0, y1 - y0))])
     return out

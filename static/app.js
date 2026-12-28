@@ -334,7 +334,7 @@ $('#star').onclick = single(() => toggleStar(shotOf(P.clips[sel])));
 const isTop = b => b.y + b.h / 2 < .5;
 const toggleArea = (top, y, h) => single(async () => {
   const b = P.options.blur, has = b.some(x => isTop(x) === top);
-  await setOptions({ ...P.options, blur: has ? b.filter(x => isTop(x) !== top) : [...b, { id: Math.max(0, ...b.map(x => x.id)) + 1, x: .08, y, w: .84, h }] });
+  await setOptions({ ...P.options, blur: has ? b.filter(x => isTop(x) !== top) : [...b, { id: Math.max(0, ...b.map(x => x.id)) + 1, x: .02, y, w: .96, h }] });
 });
 $('#addlow').onclick = toggleArea(false, .78, .21); $('#addtop').onclick = toggleArea(true, .01, .19);
 let editAreas = false;
@@ -406,7 +406,7 @@ function placeBlur(c) {
   const [w, h, W, H] = show ? picture() : [0, 0, 0, 0], key = JSON.stringify([veils, frames, W, H, w]);
   if (key === blurKey) return; blurKey = key;
   const put = (n, x, y, bw, bh) => Object.assign(n.style, { left: (W - w) / 2 + x * w + 'px', top: (H - h) / 2 + y * h + 'px', width: bw * w + 'px', height: bh * h + 'px' });
-  host.style.setProperty('--b', h / 40 + 'px');
+  host.style.setProperty('--b', h / 60 + 'px'); host.style.setProperty('--soft', h / 120 + 'px');
   host.querySelectorAll('.veil').forEach(n => n.remove());
   for (const v of veils) { const n = el('div', { className: 'veil' }); put(n, ...v); host.prepend(n); }
   // ใช้กล่องเดิมซ้ำ การลากจะได้ไม่สะดุด

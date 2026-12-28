@@ -78,6 +78,9 @@ def load(pid):
     if isinstance(o["blur"], dict):
         o["blur"] = [{"id": 1, **o["blur"]}]
     o["blur"] = o["blur"] or []
+    for b in o["blur"]:   # บริเวณเริ่มต้นแบบเก่าแคบไป ไม่ถึงซับเพลงที่ชิดขอบจอ
+        if (b["x"], b["w"]) == (.08, .84):
+            b["x"], b["w"] = .02, .96
     for k, v in AI_FIELDS.items():
         p.setdefault(k, v)
     for c in p["clips"]:
@@ -215,7 +218,7 @@ def upload(pid, kind):
     if kind == "video":
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         (d / "thumbs").mkdir()
-        (d / "subs.npy").unlink(missing_ok=True)
+        (d / "subs.npz").unlink(missing_ok=True)
         save(pid, **change, video={**info["video"], "duration": info["duration"], "file": path.name}, shots=None, banned=[], ai_shots={})
         start_job(pid, "video", lambda job: scan(pid, job))
     else:
@@ -235,15 +238,15 @@ def scan(pid, job):
 
 def find_subs(pid, progress):
     d, v = folder(pid), load(pid)["video"]
-    grid = media.scan_subs(d / "proxy.mp4", v["duration"] * float(edit.Fraction(v["fps"])), progress)
-    tmp = d / "subs.part.npy"
-    np.save(tmp, grid)
-    os.replace(tmp, d / "subs.npy")
+    tmp = d / "subs.part.npz"
+    media.scan_subs(d / "proxy.mp4", v["duration"] * float(edit.Fraction(v["fps"])), progress, tmp)
+    os.replace(tmp, d / "subs.npz")
+    (d / "subs.npy").unlink(missing_ok=True)   # แบบเก่าที่วัดหยาบ
 
 
 def sub_spans(pid, p):
-    grid = np.load(folder(pid) / "subs.npy")
-    return {b["id"]: analyze.sub_times(grid, b, media.SUB_STEP) for b in p["options"]["blur"]}
+    grid, masks = media.load_subs(folder(pid) / "subs.npz")
+    return {b["id"]: analyze.sub_times(grid, b, media.SUB_STEP, masks) for b in p["options"]["blur"]}
 
 
 @app.get("/api/p/<pid>/subs")
@@ -252,7 +255,7 @@ def subs(pid):
     p = load(pid)
     if not p["shots"]:
         return fail("รอวิเคราะห์วิดีโอก่อน", 409)
-    if not (folder(pid) / "subs.npy").exists():
+    if not (folder(pid) / "subs.npz").exists():
         if jobs.get((pid, "subs"), {}).get("state") == "error" and "retry" not in request.args:
             return jsonify(boxes=None, error=jobs[(pid, "subs")]["error"])
         if not running(pid, "subs"):
@@ -564,7 +567,7 @@ def render(pid):
         if p["options"]["blur"] and p["options"]["blur_auto"]:
             while running(pid, "subs"):
                 time.sleep(.3)
-            if not (d / "subs.npy").exists():
+            if not (d / "subs.npz").exists():
                 find_subs(pid, lambda x: None)
             spans = sub_spans(pid, p)
         try:

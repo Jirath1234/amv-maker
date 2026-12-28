@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import tempfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
@@ -114,8 +115,10 @@ def scan_video(src, proxy, fps, duration, progress):
     return tuple(np.concatenate(x) for x in (diffs, bright, contrast, tiny))
 
 
+BLUR, SOFT = 1 / 60, 1 / 120   # ความเข้มและความฟุ้งของขอบเบลอ เทียบกับความสูงภาพ (หน้าเว็บใช้ค่าเดียวกัน)
 SUB_STEP = 6            # ตรวจซับทุกกี่เฟรม
 SUB_ROWS, SUB_COLS = 36, 40
+SUB_W, SUB_H = 640, 360
 
 
 def _strokes(f):
@@ -129,40 +132,57 @@ def _strokes(f):
     return (f > 140) & (dark < 115) & (f - dark > 75)
 
 
-def scan_subs(proxy, frames, progress):
-    """นับจุดตัวหนังสือในตารางย่อยทั้งภาพ ย้ายกรอบเบลอทีหลังได้โดยไม่ต้องสแกนใหม่"""
-    w, h, n = 640, 360, 48
+def scan_subs(proxy, frames, progress, dst):
+    """หาจุดตัวหนังสือทั้งเรื่อง เก็บสองแบบ: ตารางหยาบไว้หาว่ามีซับตอนไหน และภาพขาวดำบีบอัดไว้วัดขอบซับจริง
+
+    ย้ายบริเวณที่หาซับทีหลังได้โดยไม่ต้องสแกนใหม่"""
+    w, h, n = SUB_W, SUB_H, 48
     p = subprocess.Popen(**QUIET, args=BASE + ["-loglevel", "error", "-i", str(proxy), "-an", "-vf",
                          f"select='not(mod(n,{SUB_STEP}))',scale={w}:{h},format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    out, last, done = [], None, 0
+    grids, packed, sizes, tail = [], [], [0], None
+
+    def keep(still):
+        grids.append(still.reshape(len(still), SUB_ROWS, h // SUB_ROWS, SUB_COLS, w // SUB_COLS).sum((2, 4)).astype(np.uint8))
+        for f in still:
+            packed.append(zlib.compress(np.packbits(f).tobytes(), 1))
+            sizes.append(len(packed[-1]))
     try:
         while buf := p.stdout.read(w * h * n):
             m = _strokes(np.frombuffer(buf, np.uint8)[:len(buf) // (w * h) * w * h].reshape(-1, h, w))
-            if last is not None:
-                m = np.concatenate([last, m])
+            old = 0 if tail is None else len(tail)
+            if old:
+                m = np.concatenate([tail, m])
             # ซับอยู่นิ่ง ภาพเคลื่อนไหวไม่นิ่ง: นับเฉพาะจุดที่ค้างที่เดิมสองครั้งติดกัน
             same = m[1:] & m[:-1]
             still = np.zeros_like(m)
             still[1:] |= same
             still[:-1] |= same
-            grid = still.reshape(len(m), SUB_ROWS, h // SUB_ROWS, SUB_COLS, w // SUB_COLS).sum((2, 4)).astype(np.uint8)
-            if last is not None:
-                out[-1] = np.maximum(out[-1], grid[:1])
-                grid = grid[1:]
-            out.append(grid[:-1])
-            out.append(grid[-1:])
-            last = m[-1:]
-            done += len(grid)
-            progress(min(.99, done * SUB_STEP / max(1, frames)))
+            keep(still[max(0, old - 1):-1])          # ภาพสุดท้ายรอดูภาพถัดไปก่อน
+            tail = m[-2:]
+            progress(min(.99, (len(sizes) - 1) * SUB_STEP / max(1, frames)))
+        if tail is not None:
+            keep((tail[:1] & tail[1:]) if len(tail) == 2 else np.zeros_like(tail))
         code = p.wait()
     finally:
         if p.poll() is None:
             p.kill()
             p.wait()
-    if code or not out:
+    if code or not grids:
         raise MediaError("ตรวจหาซับไม่สำเร็จ")
-    return np.concatenate(out)
+    with open(dst, "wb") as f:
+        np.savez(f, grid=np.concatenate(grids), at=np.cumsum(sizes), data=np.frombuffer(b"".join(packed), np.uint8))
+
+
+def load_subs(path):
+    """คืน (ตารางหยาบ, ฟังก์ชันเปิดภาพขาวดำของตัวอย่างที่ i ถึง j)"""
+    with np.load(path) as f:
+        grid, at, data = f["grid"], f["at"], f["data"]
+
+    def masks(i, j):
+        return np.stack([np.unpackbits(np.frombuffer(zlib.decompress(data[at[k]:at[k + 1]].tobytes()), np.uint8)).reshape(SUB_H, SUB_W)
+                         for k in range(i, j)])
+    return grid, masks
 
 
 def grab_frames(proxy, wanted, w, h):
@@ -232,8 +252,11 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
                     areas.append((x, y, bw, bh, f":enable='between(t,{t0:.4f},{t1:.4f})'"))
         out = ""
         for i, (x, y, bw, bh, when) in enumerate(areas):
+            # ขอบค่อย ๆ จางเข้าหาภาพ จะได้ไม่เห็นเป็นแผ่นสี่เหลี่ยม
+            soft = f"255*min(1,min(min(X+1,W-X),min(Y+1,H-Y))/{h * SOFT:.1f})"
             out += (f",split[m{i}][n{i}];[n{i}]crop='max(4,trunc(iw*{bw:.4f}/2)*2)':'max(4,trunc(ih*{bh:.4f}/2)*2)'"
-                    f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h / 40:.1f}:steps=3[b{i}];"
+                    f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h * BLUR:.1f}:steps=3,split[c{i}][d{i}];"
+                    f"[d{i}]format=gray,geq=lum='{soft}'[e{i}];[c{i}][e{i}]alphamerge[b{i}];"
                     f"[m{i}][b{i}]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'{when}")
         return out
 

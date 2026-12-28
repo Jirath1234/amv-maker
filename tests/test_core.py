@@ -114,21 +114,21 @@ A, B = big(None), big([{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}, {"id": 2,
 inside, above, skipped = D[5, 560:670, 160:1100].mean(), D[5, 130:530].mean(), D[30:45, 130:].mean()
 top_on = D[5, 20:115, 160:1100].mean(), D[40, 20:115, 160:1100].mean()
 print("top box", top_on)
-assert min(top_on) > 5
+assert min(top_on) > 3
 print("blur inside", inside.round(1), "outside", above.round(2), "noblur clip", skipped.round(2))
-assert inside > 8 and above < 1 and skipped < 1
+assert inside > 5 and above < 1 and skipped < 1
 # เบลออัตโนมัติ: เฉพาะช่วงเฟรมที่เจอซับ
 media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, [{**two[0]}, {"at": 24, "frames": 48, "src": 24, "shot": 0}], 0, 720, lambda x: None, lambda: False,
              [{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}], {1: [[36, 48, .1, .75, .8, .2]]})
 r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
 C = np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
-hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 5)
+hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 3)
 print("auto blur frames", hit.min(), hit.max()); assert (hit == np.arange(36, 46)).all()
 media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, [{**two[0], "boxes": [{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}]}, {"at": 24, "frames": 48, "src": 24, "shot": 0}],
              0, 720, lambda x: None, lambda: False, [], None)
 r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
 C = np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
-hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 5)
+hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 3)
 print("clip box frames", hit.min(), hit.max()); assert (hit == np.arange(24)).all()
 srt = analyze.to_srt([{"t": 61.25, "end": 63.5, "text": "夜空"}], -.25)
 assert srt == "1\n00:01:01,000 --> 00:01:03,250\n夜空\n" and analyze.parse_lyrics(srt)[0]["t"] == 61
@@ -138,4 +138,25 @@ assert len(spans) == 1 and spans[0][:2] == [54, 120] and spans[0][4] < .35 and s
 g[:, 30:32, 15:22] = 20   # ลายที่อยู่นิ่งตลอดทั้งคลิป แล้วมีช่วงหายไปแวบเดียว ต้องไม่นับซ้ำเป็นหลายซับ
 assert len(analyze.sub_times(g, {"x": .08, "y": .78, "w": .84, "h": .21}, 6)) <= 1
 assert analyze.sub_times(g, {"x": .08, "y": .03, "w": .84, "h": .17}, 6) == []
+# ขอบซับระดับพิกเซล: สองประโยคต่อกันสนิท ประโยคแรกสองบรรทัดชิดซ้าย ประโยคหลังบรรทัดเดียวกลางจอ มีลายฉากอยู่ไกล ๆ
+frames = np.full((40, 360, 640), 60, np.uint8)
+def words(i, j, x0, x1, y0, y1):
+    for x in range(x0, x1 - 3, 8):
+        frames[i:j, y0:y1, x:x + 3] = 235
+words(6, 16, 30, 250, 20, 34); words(6, 16, 30, 130, 44, 58); words(16, 28, 260, 380, 20, 34)
+frames[:, 10:70, 560:563] = 235
+subprocess.run([media.FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "640x360", "-r", "24", "-i", "-", "-crf", "8", "-pix_fmt", "yuv420p", str(d / "w.mp4")],
+               input=np.repeat(frames, 6, 0).tobytes(), check=True)
+media.scan_subs(d / "w.mp4", 240, lambda x: None, d / "w.npz")
+grid, masks = media.load_subs(d / "w.npz")
+assert len(grid) == 40 and masks(0, 40).reshape(40, 36, 10, 40, 16).sum((2, 4)).max() == grid.max()
+got = analyze.sub_times(grid, {"x": .02, "y": .01, "w": .96, "h": .19}, 6, masks)
+def rects(f):
+    return sorted((round(r[3] * 360), round(r[2] * 640), round((r[2] + r[4]) * 640), round((r[3] + r[5]) * 360)) for r in got if r[0] <= f < r[1])
+print("กรอบซับ", rects(60), rects(130))
+for have, want in ((rects(60), [(20, 30, 249, 34), (44, 30, 129, 58)]), (rects(130), [(20, 260, 379, 34)])):
+    assert len(have) == len(want), have
+    for (y0, x0, x1, y1), (t, l, r, b) in zip(have, want):
+        assert 4 <= t - y0 <= 9 and 4 <= l - x0 <= 9 and 0 <= x1 - r <= 9 and 4 <= y1 - b <= 9, have
+assert not rects(6) and not rects(200)
 print("ผ่านทั้งหมด")
