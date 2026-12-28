@@ -106,6 +106,7 @@ class Picker:
         self.oped_used, self.oped_max = 0, 10 ** 6
         self.row = {s["id"]: k for k, s in enumerate(project["shots"])}
         self.sigs = np.array([s["sig"] for s in project["shots"]], np.float32)
+        self.looks = None
         self.alike = np.zeros(len(self.sigs), bool)      # หน้าตาเหมือนฉากที่ใช้ไปแล้ว
         for c in clips:
             self.use(c)
@@ -117,6 +118,12 @@ class Picker:
                 self.used.setdefault(s["id"], []).append((a, z))
                 self.alike |= np.abs(self.sigs - self.sigs[self.row[s["id"]]]).mean(1) < ALIKE
         self.oped_used += c["shot"] in self.oped
+
+    def alikes(self, x, y):
+        """ภาพต่างกันแค่ไหน ระหว่างฉากแถว x กับแถว y ทุกคู่"""
+        if self.looks is None:
+            self.looks = np.stack([np.abs(self.sigs - v).mean(1) for v in self.sigs])
+        return self.looks[np.ix_(x, y)]
 
     def window(self, shot, need, energy):
         """หาช่วงว่างในฉากที่ยังไม่ถูกใช้ คืนเฟรมเริ่ม หรือ None"""
@@ -272,36 +279,115 @@ def find_peak(song, lyrics, start, end):
     return (min(back, key=lambda t: abs(peak - 9 - t) - 4 * (t in sung)), peak) if back else None
 
 
-def passages(song, lyrics, hard, start, end, fixed, speed):
-    """แบ่งเพลงเป็นท่อนใหญ่ ๆ ท่อนละ 10-24 วินาที เปลี่ยนตรงที่เพลงเปลี่ยน แต่ละท่อนจะอยู่กับเหตุการณ์เดียว"""
-    downs = [b for i, b in enumerate(song["beats"]) if (i - song["downbeat"]) % 4 == 0 and start < b < end]
-    shortest = 1.3 * speed
-    points = sorted(set(hard) | set(fixed) | {b for b in downs if min(abs(b - h) for h in [*hard, *fixed]) >= shortest})
-    def news(t):
-        level = lambda a, z: float(np.mean(song["energy"][int(max(0, a) * 2):max(int(max(0, a) * 2) + 1, int(z * 2))] or [0]))
-        sung = lambda x: next((1 + l["hook"] for l in lyrics if l["t"] - .3 <= x < l["end"]), 0)
-        return 2 * abs(level(t, t + 6) - level(t - 6, t)) + .5 * (sung(t + .5) != sung(t - .5)) + .2 * (t in hard)
-    score = {t: news(t) for t in points}
-    best = {points[0]: (0, None)}
-    for k, t in enumerate(points[1:], 1):
-        options = []
-        for u in points[:k]:
-            if u not in best or any(u < f < t for f in fixed):
+def story_runs(p, pk, lyrics, points, soft, shots, where, start):
+    """เล่นต้นฉบับยาวต่อเนื่องเป็นช่วง ๆ แล้วค่อยย้ายเหตุการณ์ เวลาในต้นฉบับเดินหน้าเสมอ
+
+    points = จุดที่ย้ายเหตุการณ์ได้ (วินาทีในเพลง), soft = {จุด: ต้นทุน}, shots = ฉากที่ใช้ได้
+    ลองทุกความยาวและทุกจุดเริ่มพร้อมกัน (dynamic programming) คืน [คลิป] แยกตามคัตของต้นฉบับ หรือ None ถ้าวางไม่ได้"""
+    if not shots or len(points) < 2:
+        return None
+    song, fps, speed = p["song"], float(pk.fps), PACE[p["options"]["pace"]]
+    frame = lambda t: round((t - start) * fps)
+    a, z = np.array([s["a"] for s in shots]), np.array([s["z"] for s in shots])
+    size = int(z[-1]) + 1
+    ban, own, weird, heat = np.ones(size), np.zeros(size, int), np.zeros(size), np.zeros(size)
+    fits = [np.zeros(size) for _ in pk.segs]
+    for k, s in enumerate(shots):
+        x = pk.info.get(str(s["id"]), {})
+        # ฉากแวบสั้น ๆ ที่ไม่อยู่ในรายการ เล่นผ่านไปได้ ไม่ต้องตัดออก
+        stop = shots[k + 1]["a"] if k + 1 < len(shots) and shots[k + 1]["a"] - s["z"] < .5 * fps else s["z"]
+        w = slice(s["a"], stop)
+        ban[w], own[w], heat[w] = 0, pk.row[s["id"]], s["rank"]
+        weird[w] = 1.5 * bool(x.get("weird")) + .8 * bool(x.get("credit")) + .5 * (s["id"] in pk.oped) + .4 * pk.rng.random()
+        for f, g in zip(fits, pk.segs):
+            f[w] = g["scores"][s["id"]] / 10 if s["id"] in g["scores"] else .25 if set(g["moods"]) & set(x.get("moods", [])) else 0
+    run = lambda v: np.concatenate([[0], np.cumsum(v)])
+    story = run(1 - ban) / max(1, (1 - ban).sum())
+    ban, weird, heat, fits = run(ban), run(weird), run(heat), [run(f) for f in fits]
+    cuts = np.append(a, 10 ** 9)
+    beats = np.array(song["beats"] or [0.])
+    offbeat = lambda t: np.minimum(.25, np.abs(beats[np.clip(np.searchsorted(beats, t)[..., None] + [-1, 0], 0, len(beats) - 1)] - t[..., None]).min(-1))
+    # ตาราง: จบเหตุการณ์ที่จุดนี้ได้แบบไหนบ้าง (เฟรมที่จบ, ต้นทุน, มาจากจุดไหน, แถวไหน, เฟรมที่เริ่ม)
+    table = {0: (np.array([-10 ** 9]), np.zeros(1), None, None, None)}
+    pend = {k: [] for k in range(len(points))}
+    for pi, u in enumerate(points[:-1]):
+        if pi not in table:
+            continue
+        # เริ่มที่ต้นฉาก หรือเลื่อนให้คัตแรกของต้นฉบับลงตรงจังหวะพอดี
+        begins = [a + MARGIN]
+        for b in [b for b in song["beats"] if u + .9 <= b <= u + 5][::2]:
+            x = z - (frame(b) - frame(u))
+            begins.append(x[x >= a + MARGIN])
+        begins = np.unique(np.concatenate(begins))
+        ends, costs = table[pi][:2]
+        far = np.where(begins[None] < ends[:, None], np.inf, 5 * np.maximum(0, 1 - (begins[None] - ends[:, None]) / fps / 25))
+        if pi:   # เหตุการณ์ใหม่ต้องหน้าตาต่างจากภาพก่อนหน้าด้วย
+            far = far + 4 * np.maximum(0, 1 - pk.alikes(own[ends - 1], own[begins]) / 14)
+        reach = far + costs[:, None]
+        came, reach = reach.argmin(0), reach.min(0)
+        good = np.isfinite(reach)
+        begins, came, reach = begins[good], came[good], reach[good]
+        first = np.searchsorted(cuts, begins, "right")
+        for qi in range(pi + 1, len(points)):
+            q = points[qi]
+            long, need = q - u, frame(q) - frame(u)
+            want = min(14, 16 * .35 ** energy_at(song, lyrics, u, min(q, u + 10)) * speed)      # ท่อนเบา ~11 วิ ท่อนแรง ~6 วิ
+            if long > max(2.2 * want, 16) and qi > pi + 1:
+                break
+            stop = begins + need
+            ok = stop < size
+            ok[ok] = ban[stop[ok]] - ban[begins[ok]] == 0
+            if not ok.any() or long < .8:
                 continue
-            off = max(0, 10 - (t - u), (t - u) - 24) / 5
-            options.append((best[u][0] + score[t] - .4 - off, u))
-        best[t] = max(options)
-    out, t = [], points[-1]
-    while t is not None:
-        out.append(t)
-        t = best[t][1]
-    return out[::-1]
+            x, y, n = begins[ok], stop[ok], first[ok]
+            mean = lambda v: (v[y] - v[x]) / need
+            cost = mean(weird) + .8 * np.abs(mean(heat) - energy_at(song, lyrics, u, q)) + 4 * np.abs((story[x] + story[y]) / 2 - where((u + q) / 2))
+            for f, g in zip(fits, pk.segs):
+                s0, s1 = max(u, g["t"]), min(q, g["end"])
+                if s1 > s0:
+                    i, j = x + frame(s0) - frame(u), x + frame(s1) - frame(u)
+                    cost = cost - 2.5 * (f[j] - f[i]) / need
+            cost = cost * (long / want) + 3 * np.log(long / want) ** 2 + 4 * (long < 2.4 * speed) + soft.get(q, 1.2)
+            uncut, before = np.zeros(len(x)), x
+            for k in range(12):                                   # คัตของต้นฉบับที่อยู่ข้างในควรลงใกล้บีต
+                c = cuts[np.minimum(n + k, len(cuts) - 1)]
+                inside = c < y
+                uncut, before = np.maximum(uncut, np.minimum(c, y) - before), np.minimum(c, y)
+                if not inside.any():
+                    break
+                cost = cost + np.where(inside, offbeat(u + (np.where(inside, c, x) - x) / fps), 0)
+            cost = cost + .5 * np.maximum(0, uncut / fps - 7)       # ฉากเดียวแช่ยาวเกินไป เช่นเครดิต
+            last = y - cuts[np.searchsorted(cuts, y, "right") - 1]    # ภาพแวบก่อนย้ายเหตุการณ์
+            cost = cost + np.where(last == 0, -.2, np.where(last < .7 * fps, 3, 0)) + 2 * (cuts[n] - x < .7 * fps)
+            pend[qi].append((y, cost + reach[ok], np.full(len(x), pi), came[ok], x))
+        if pend[pi + 1]:
+            cols = [np.concatenate(c) for c in zip(*pend.pop(pi + 1))]
+            order = np.lexsort((cols[1], cols[0] // int(fps)))        # เก็บตัวที่ดีที่สุดของแต่ละวินาที
+            key = (cols[0] // int(fps))[order]
+            table[pi + 1] = tuple(c[order][np.append(True, key[1:] != key[:-1])] for c in cols)
+            top = np.argsort(table[pi + 1][1])[:150]                  # ตัดทางที่แพงมากทิ้ง ไม่งั้นช้า
+            table[pi + 1] = tuple(c[top] for c in table[pi + 1])
+    end = len(points) - 1
+    if end not in table:
+        return None
+    path, k, j = [], end, int(table[end][1].argmin())
+    while k:
+        _, _, frm, row, begin = table[k]
+        path.append((frame(points[int(frm[j])]), frame(points[k]), int(begin[j])))
+        k, j = int(frm[j]), int(row[j])
+    clips, ids = [], [s["id"] for s in shots]
+    for at, stop, src in path[::-1]:
+        n = stop - at
+        edges = [src] + [int(c) for c in a if src + 8 <= c <= src + n - 8] + [src + n]
+        for x, y in zip(edges, edges[1:]):
+            clips.append({"at": at + x - src, "frames": y - x, "shot": ids[int(np.searchsorted(a, x, "right")) - 1], "src": x})
+    return clips
 
 
-def story_path(p, pk, lyrics, points, hard, bounds, shots, where, start, cap, focus=(), memory=False):
-    """หาทางที่ดีที่สุดของทั้งช่วงพร้อมกัน (dynamic programming): จะตัดตรงไหน และใช้ฉากไหน โดยเวลาในต้นฉบับเดินหน้าเสมอ
+def story_path(p, pk, lyrics, points, hard, shots, where, start, cap, focus=()):
+    """ร้อยฉากสั้น ๆ คนละเหตุการณ์ต่อกัน (ช่วงย้อนความหลัง และฉากที่สั่งเน้น) เวลาในต้นฉบับเดินหน้าเสมอ
 
-    points = จุดที่ตัดได้ (วินาทีในเพลง), hard = จุดที่ต้องตัด, bounds = จุดเปลี่ยนเหตุการณ์
+    points = จุดที่ตัดได้ (วินาทีในเพลง), hard = จุดที่ต้องตัด
     คืน [(เฟรมเริ่ม, เฟรมจบ, ฉาก)] หรือ None ถ้าวางไม่ได้"""
     if not shots:
         return None
@@ -322,9 +408,8 @@ def story_path(p, pk, lyrics, points, hard, bounds, shots, where, start, cap, fo
     same = 4 * np.maximum(0, 1 - look / 14)                  # มุมเดิมต่อกันคือ jump cut
     turn = np.where(gap < -.5, np.inf, same)                 # ห้ามย้อน
     np.fill_diagonal(turn, np.inf)
-    flow = turn if memory else turn + np.minimum(5, np.maximum(0, gap - 1) / 9)   # ในเหตุการณ์เดียวกัน ข้ามได้นิดเดียว
     frame = lambda t: round((t - start) * fps)
-    best, back, cut = {points[0]: np.zeros(n)}, {}, set(hard) | set(bounds)
+    best, back, cut = {points[0]: np.zeros(n)}, {}, set(hard)
     reach = {}
     for k, q in enumerate(points[1:], 1):
         total, frm = np.full(n, np.inf), np.full((n, 2), -1)
@@ -336,9 +421,9 @@ def story_path(p, pk, lyrics, points, hard, bounds, shots, where, start, cap, fo
                     if pi == 0:
                         reach[u] = best[u], np.full(n, -1)
                     else:
-                        m = best[u][:, None] + (turn if u in bounds else flow)
+                        m = best[u][:, None] + turn
                         reach[u] = m.min(0), m.argmin(0)
-                want = wanted_length(song, lyrics, u, q, speed, cap) * (.8 if memory else 1)
+                want = wanted_length(song, lyrics, u, q, speed, cap) * .8
                 energy = energy_at(song, lyrics, u, q)
                 cost = base + np.abs(rank - energy) * (.5 if smart else 1) + (2 if smart else 3) * np.abs(pos - where((u + q) / 2))
                 if smart:
@@ -346,8 +431,6 @@ def story_path(p, pk, lyrics, points, hard, bounds, shots, where, start, cap, fo
                     cost = cost - 1.8 * fits[g]
                 # คิดตามเวลาที่อยู่บนจอ ไม่งั้นคลิปน้อยแต่ยาวจะได้เปรียบ
                 cost = cost * (long / want) + 3 * np.log(long / want) ** 2 + 3 * (long < 1.3 * speed - .02) + (0 if q in cut else beat.get(q, .5))
-                if q in bounds:
-                    cost = cost + 1. * (usable < need + .5 * fps)       # เผื่อหางไว้ให้ภาพจางเข้าหากัน
                 cost = np.where(usable >= need, cost - 25 * star, np.inf) + reach[u][0]
                 better = cost < total
                 total = np.where(better, cost, total)
@@ -367,13 +450,18 @@ def story_path(p, pk, lyrics, points, hard, bounds, shots, where, start, cap, fo
 
 
 def make_story(p, pk, lyrics, start, end, cap):
-    """เดินหน้าตามต้นฉบับ ท่อนละเหตุการณ์ แบบ loose จะย้อนความหลังสั้น ๆ หนึ่งครั้งก่อนเข้าท่อนพีค"""
+    """เล่นต้นฉบับยาวต่อเนื่องท่อนละเหตุการณ์ เดินหน้าตลอด แบบ loose จะย้อนความหลังสั้น ๆ หนึ่งครั้งก่อนเข้าท่อนพีค"""
     song, fps, speed = p["song"], float(pk.fps), PACE[p["options"]["pace"]]
     focus = {s["id"] for s in focus_shots(pk.shots, p["options"].get("focus") or [], fps)}
-    # ฉาก OP/ED มีได้นิดหน่อย
-    few = sorted((s for s in pk.shots if s["id"] in pk.oped and s["id"] not in focus), key=lambda s: -s["rank"] - pk.rng.random())
-    drop = {s["id"] for s in few[max(1, round(.12 * (end - start) / (3.3 * speed))):]}
-    shots = [s for s in pk.shots if s["id"] not in drop and usable_frames(s) >= 6]
+    # ฉาก OP/ED มีได้นิดหน่อย: เปิดให้ใช้แค่ช่วงต่อเนื่องช่วงเดียว
+    oped = [s for s in pk.shots if s["id"] in pk.oped and s["id"] not in focus]
+    keep, room, k = set(), .1 * (end - start) * fps, pk.rng.randrange(len(oped)) if oped else 0
+    while k < len(oped) and room >= oped[k]["z"] - oped[k]["a"]:
+        keep.add(oped[k]["id"])
+        room -= oped[k]["z"] - oped[k]["a"]
+        k += 1
+    drop = {s["id"] for s in oped} - keep
+    shots = [s for s in pk.shots if s["id"] not in drop]
     stars = [s for s in shots if s["id"] in focus]
     shots = [s for s in shots if s["id"] not in focus]
     every = sorted({*song["beats"], *(l["t"] for l in lyrics)})
@@ -390,71 +478,64 @@ def make_story(p, pk, lyrics, start, end, cap):
     fixed = sorted({*(peak or ()), *(show or ())})
     hard = [t for t in must_cut(song, lyrics, start, end, 1.3 * speed)
             if t in fixed or t in (start, end) or not fixed or min(abs(t - x) for x in fixed) >= 1.3 * speed]
-    bounds = passages(song, lyrics, hard, start, end, fixed, speed)
-    hard = sorted(set(hard) | set(bounds))
+    hard = sorted(set(hard) | set(fixed))
     points = sorted(set(hard) | {b for b in song["beats"] if start < b < end and min(abs(b - h) for h in hard) >= min(.3, .6 * speed)})
-    for a, z in zip(points, points[1:]):       # ช่วงที่ไม่มีบีตเลย (อินโทรลอย ๆ): ให้ตัดตามเสียงที่เด่น หรือทุกราว 2 วินาที
-        for k in range(1, int((z - a) / 2)):
-            t = a + (z - a) * k / int((z - a) / 2)
-            o = _near(song["onsets"], t)
-            points = points + [o if o is not None and abs(o - t) < .6 else t]
-    points = sorted(set(points))
-    part = lambda lo, hi: [t for t in points if lo <= t <= hi]
+    frame = lambda t: round((t - start) * fps)
 
-    def solve(lo, hi, pool, where, **kw):
-        return story_path(p, pk, lyrics, part(lo, hi), kw.pop("hard", hard), bounds, pool, where, start=start, cap=cap, focus=focus, **kw)
+    def solve(lo, hi, pool, where, must):
+        """ช่วงย้อนความหลังและฉากที่เน้น: คลิปสั้น ๆ"""
+        got = story_path(p, pk, lyrics, [t for t in points if lo <= t <= hi], must, pool, where, start, cap, focus)
+        return got and [{"at": x, "frames": y - x, "shot": s["id"], "src": s["a"] + MARGIN + int((usable_frames(s) - (y - x)) * .3)} for x, y, s in got]
 
     chosen = []
     if show:
         # ฉากที่เน้นไม่กี่ฉาก ไม่บังคับตัดทุกประโยค ไม่งั้นฉากไม่พอ
-        chosen = solve(*show, stars, lambda t: .5, hard=show, memory=True)
+        chosen = solve(*show, stars, lambda t: .5, show)
         if not chosen or len(chosen) < min(len(stars), (show[1] - show[0]) / (2.6 * speed)):
             return None
+    # ย้ายเหตุการณ์ตรงต้นประโยคร้องดีที่สุด รองมาต้นห้องเพลง ต้นท่อนฮุกยิ่งดี
+    downs = [b for i, b in enumerate(song["beats"]) if (i - song["downbeat"]) % 4 == 0]
+    soft = {**{b: .5 for b in downs}, **{t: 0. for t in hard}}
+    for prev, l in zip([None] + lyrics, lyrics):
+        t = _near(hard, l["t"])
+        if l["hook"] and not (prev and prev["hook"]) and abs(t - l["t"]) <= .2:
+            soft[t] = -1.
+    spots = sorted(set(hard) | {b for b in downs if start < b < end and min(abs(b - h) for h in hard) >= 1})
+    for a, z in zip(spots, spots[1:]):       # ช่วงที่ไม่มีบีตเลย
+        spots = spots + [a + (z - a) * k / int((z - a) / 3) for k in range(1, int((z - a) / 3))]
+    spots = sorted(set(spots))
+    free = [s for s in shots if s["id"] not in focus]
+    total = sum(s["z"] - s["a"] for s in free)
     wobble = pk.rng.uniform(-.04, .04)
+
+    def runs(lo, hi, pool, x, y):
+        """เส้นหลัก: เพลงช่วง lo-hi เล่าเรื่องจากสัดส่วน x ถึง y ของฉากใน pool"""
+        return story_runs(p, pk, lyrics, [t for t in spots if lo <= t <= hi], soft, pool, lambda t: x + (y - x) * (t - lo) / (hi - lo), start)
+
     if not fixed:
-        path = solve(start, end, shots, lambda t: (t - start) / (end - start) + wobble)
+        clips = runs(start, end, free, max(0, wobble), min(1, 1 + wobble))
     else:
         a, z = fixed[0], fixed[-1]             # เส้นหลักหยุดที่ a แล้วเดินต่อที่ z
         turn = min(.97, max(.03, (a - start) / (end - start - (z - a)) + wobble / 2))
-        split = min((s for s in shots), key=lambda s: abs(pk.pos[s["id"]] - turn), default={"a": 0})["a"]
-        first = [s for s in shots if s["a"] < split]
-        one = solve(start, a, first, lambda t: turn * (t - start) / (a - start))
-        two = solve(z, end, [s for s in shots if s["a"] >= split], lambda t: turn + (1 - turn) * (t - z) / (end - z))
-        if not one or not two:
-            path = None
-        else:
-            back = []
-            if peak:
-                taken = {s["id"] for _, _, s in one}
-                told = [s for s in first if s["id"] not in taken and s["id"] not in pk.oped and s["z"] < one[-1][2]["a"] - 20 * fps]
-                back = solve(*peak, told, lambda t: turn * .9 * (t - peak[0]) / (peak[1] - peak[0]), memory=True)
-            path = one + back + chosen + two if back is not None else None
-    if not path and peak:                      # ยังไม่มีเรื่องให้ย้อน: เดินหน้าอย่างเดียว
+        k = int(np.searchsorted(np.cumsum([s["z"] - s["a"] for s in free]), turn * total))
+        one, two = runs(start, a, free[:k], 0, 1), runs(z, end, free[k:], 0, 1)
+        back = []
+        if one and two and peak:
+            seen = [(c["src"], c["src"] + c["frames"]) for c in one]
+            told = [s for s in free[:k] if s["id"] not in pk.oped and usable_frames(s) >= 6 and s["z"] < one[-1]["src"] - 20 * fps
+                    and not any(x < s["z"] and s["a"] < y for x, y in seen)]
+            back = solve(*peak, told, lambda t: turn * .9 * (t - peak[0]) / (peak[1] - peak[0]), hard)
+        clips = one + back + chosen + two if one and two and back is not None else None
+    if not clips and peak:                      # ยังไม่มีเรื่องให้ย้อน: เดินหน้าอย่างเดียว
         return make_story({**p, "options": {**p["options"], "order": "story"}}, pk, lyrics, start, end, cap)
-    if not path:
+    if not clips:
         return None
-    clips, edge = [], {round((t - start) * fps) for t in bounds}
-    top = round((peak[1] - start) * fps) if peak else None
-    memory = range(round((peak[0] - start) * fps), top) if peak else ()
-    near = lambda s, t: 0 <= t["a"] - s["z"] <= .5 * fps
-    for k, (a, z, s) in enumerate(path):
-        prev, nxt = path[k - 1][2] if k else None, path[k + 1][2] if k + 1 < len(path) else None
-        n, energy = z - a, energy_at(song, lyrics, start + a / fps, start + z / fps)
-        def soft(x, y, at):
-            """เปลี่ยนเหตุการณ์ไกล ๆ ให้ภาพจางเข้าหากัน ยกเว้นวินาทีที่เข้าท่อนพีค ตัดตรงให้กระแทก"""
-            far = y["a"] < x["a"] or y["a"] - x["z"] > (8 if at in edge else 20) * fps
-            return round((.25 if energy_at(song, lyrics, start + at / fps, start + at / fps + 2) > .7 and at not in memory else .5) * fps) if far and at != top else 0
-        lo, hi = s["a"] + MARGIN, s["z"] - MARGIN - n
-        if nxt and near(s, nxt):
-            src = hi                     # ฉากถัดไปต่อกันในต้นฉบับ: เล่นไปจนจบฉาก ภาพจะไหลต่อกันพอดี
-        elif prev and near(prev, s):
-            src = lo
-        else:
-            src = lo + int((hi - lo) * .35 * energy)
-        if nxt and soft(s, nxt, z):
-            src = max(lo, min(src, hi - soft(s, nxt, z)))
-        fade = soft(prev, s, a) if prev else 0
-        clips.append({"at": a, "frames": n, "shot": s["id"], "src": int(src), **({"fade": fade} if fade else {})})
+    top = frame(peak[1]) if peak else None
+    for prev, c in zip(clips, clips[1:]):
+        # ย้ายเหตุการณ์ให้ภาพจางเข้าหากัน ยกเว้นวินาทีที่เข้าท่อนพีค ตัดตรงให้กระแทก
+        if prev["src"] + prev["frames"] != c["src"] and c["at"] != top:
+            t = start + c["at"] / fps
+            c["fade"] = round((.25 if energy_at(song, lyrics, t, t + 2) > .7 else .5) * fps)
     return clips
 
 

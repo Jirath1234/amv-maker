@@ -233,12 +233,15 @@ function fadeOf(i) {
   return { v: vids[front], at: c.at / fps(), long: Math.min(c.fade, c.frames) / fps(), end: (e + (home ? Math.max(0, home.z - 2 - e) : 0) - .7) / fps() };
 }
 function endFade() { if (!leaving) return; leaving.v.pause(); leaving.v.classList.remove('on'); vids[1].style.opacity = ''; leaving = null; }
-function prepare(i) { const n = P.clips[i]; if (!n) return; const v = vids[1 - front]; v.pause(); v.currentTime = (n.src + .3) / fps(); prepared = i; }
+const flows = i => { const c = P.clips[i], b = P.clips[i - 1]; return !!b && !c.fade && b.src + b.frames === c.src; };
+function prepare(i) { const n = P.clips[i]; if (!n || flows(i)) return; const v = vids[1 - front]; v.pause(); v.currentTime = (n.src + .3) / fps(); prepared = i; }
 function tick(force) {
   if (!ready() || !P.clips.length) return;
   const F = fps(), [a, b] = range(), t = Math.min(Math.max(song.currentTime, a), b), f = (t - a) * F;
   const i = clipAt(f), c = P.clips[i], want = (c.src + Math.min(c.frames - 1, Math.max(0, f - c.at)) + .3) / F, playing = !song.paused;
-  if (i !== shown || force || stamp !== mark(c)) {
+  // คลิปที่ต่อเนื่องกันในต้นฉบับ: เล่นตัวเดิมต่อไปเลย ไม่สลับวิดีโอ ภาพจะได้ไม่สะดุด
+  if (playing && !force && i === shown + 1 && flows(i) && !vids[front].paused && Math.abs(vids[front].currentTime - want) < .3) { endFade(); shown = i; stamp = mark(c); prepare(i + 1); select(i); }
+  else if (i !== shown || force || stamp !== mark(c)) {
     endFade(); const swap = !force && prepared === i, soft = swap && playing ? fadeOf(i) : null;
     if (swap) { if (!soft) vids[front].pause(); front = 1 - front; } else if (Math.abs(vids[front].currentTime - want) > .01) vids[front].currentTime = want;
     vids[front].classList.add('on'); if (!soft) vids[1 - front].classList.remove('on'); leaving = soft;
@@ -370,7 +373,7 @@ $('#split').onclick = single(async () => {
 $('#merge').onclick = single(async () => {
   const c = P.clips[sel], s = shotOf(c), n = { ...c, frames: c.frames + P.clips[sel + 1].frames }, clips = [...P.clips];
   clips.splice(sel, 2, n);
-  const src = Math.min(c.src, s.z - 2 - n.frames);
+  const flows = P.clips[sel + 1].src === c.src + c.frames, src = flows ? c.src : Math.min(c.src, s.z - 2 - n.frames);   // ต่อเนื่องกันในต้นฉบับอยู่แล้ว: รวมได้เลย
   if (src >= s.a) n.src = src; else clips[sel] = await askSwap(clips, sel);
   await commit(clips);
 });

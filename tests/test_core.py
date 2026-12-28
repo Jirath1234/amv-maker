@@ -34,6 +34,7 @@ assert [r["t"] for r in analyze.parse_lyrics("[offset:+500]\n[00:10.00][01:10.5]
 
 P = {"video": v, "shots": shots, "song": song, "lyrics": lyr, "banned": [],
      "options": {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [[0, 20]]}}
+P["options"]["order"] = "mix"      # คละฉาก: ตัดทีละช่องตามบีตและคำร้อง
 for pace in edit.PACE:
     P["options"]["pace"] = pace
     clips = edit.make_edit(P, seed=1)
@@ -52,6 +53,7 @@ for pace in edit.PACE:
     if pace == "normal": assert 1.7 < hot < 3 and min(L[:-1]) > 1.2, (hot, min(L))
     n = edit.swap(P, clips, 3, []); assert n["shot"] != clips[3]["shot"] and n["at"] == clips[3]["at"]
 
+P["options"]["order"] = "loose"
 # ฉากที่สั่งเน้นต้องโผล่ และอยู่ในท่อนที่แรง (25-50 วิ)
 import command
 P["clips"] = edit.make_edit(P, seed=1)
@@ -204,12 +206,17 @@ for order, pace in (("story", "normal"), ("loose", "normal"), ("loose", "slow"),
         q = {**P, "video": {**P["video"], "fps": "24"}, "shots": ep, "song": tune4, "lyrics": words, "banned": [], "openings": [], "ai_segs": [], "ai_shots": {}, "options": {**base, "start": 0, "end": 0, "lyric_offset": 0, "pace": pace, "order": order, "skips": []}}
         c = edit.make_edit(q, seed)
         assert sum(x["frames"] for x in c) == 240 * 24 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(c, c[1:])) and len({x["shot"] for x in c}) == len(c)
-        turns = [y["at"] / 24 for x, y in zip(c, c[1:]) if y["src"] < x["src"]]
-        far = sum(y["src"] - x["src"] > 60 * 24 for x, y in zip(c, c[1:]))
+        jumps = [(y["at"] / 24, (y["src"] - x["src"] - x["frames"]) / 24) for x, y in zip(c, c[1:]) if y["src"] != x["src"] + x["frames"]]
+        turns = [t for t, gap in jumps if gap < 0]
         assert (not turns if order == "story" else len(turns) == 1 and 140 < turns[0] < 149), (order, turns)
-        assert far <= len(c) * .2, (far, len(c))
-        assert all(min(abs(l["t"] - x["at"] / 24) for x in c) < .12 for l in words), [l["t"] for l in words if min(abs(l["t"] - x["at"] / 24) for x in c) >= .12]
-print("เดินตามเรื่อง", len(c), "คลิป ย้อนที่", turns, "ข้ามไกล", far)
+        # ห้าม jump cut: ในเหตุการณ์เดียวกันต้องเล่นต่อเนื่อง จะข้ามก็ต้องข้ามไปเหตุการณ์อื่นเลย และข้ามตรงต้นประโยคหรือต้นห้องเพลง
+        main = [(t, gap) for t, gap in jumps if not (order == "loose" and 140 < t < 156)]
+        assert sum(gap < 15 for _, gap in main) <= len(main) * .1, (order, pace, main)
+        assert len(jumps) < {"slow": 24, "normal": 34, "fast": 60}[pace], (pace, len(jumps))
+        assert np.mean([min(min(abs(t - l["t"]) for l in words), abs(t / 2 - round(t / 2)) * 2) < .06 for t, _ in main]) > .9
+        edge = {round(t * 24) for t, _ in jumps}
+        assert all(("fade" in x) == (x["at"] in edge) for x in c[1:] if not (order == "loose" and abs(x["at"] / 24 - 154) < .1))
+print("เดินตามเรื่อง", len(c), "คลิป ย้อนที่", turns, "ย้ายเหตุการณ์", len(jumps))
 i = len(c) // 2; n = edit.suggest(q, c, i, count=3)
 near = [ep[x["shot"]]["a"] for x in n]; assert all(c[i - 1]["src"] - 60 * 24 < x < c[i + 1]["src"] + 60 * 24 for x in near), near
 # ภาพจางเข้าหากัน: จอดำ -> จอขาว ค่อย ๆ สว่าง และจำนวนเฟรมไม่เปลี่ยน
