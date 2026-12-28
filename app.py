@@ -16,6 +16,7 @@ from pathlib import Path
 if sys.stdout is None or sys.stderr is None:  # เปิดจากไอคอน (pythonw) ไม่มีหน้าต่างข้อความ เขียนลงไฟล์แทน
     sys.stdout = sys.stderr = open(Path(__file__).with_name("app.log"), "a", encoding="utf-8", buffering=1)
 
+import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file
 
 import analyze
@@ -30,7 +31,7 @@ PROJECTS = Path(os.environ.get("AMV_PROJECTS", ROOT / "projects"))
 PORT = int(os.environ.get("AMV_PORT", 8770))
 VIDEO_EXT = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".m2ts", ".wmv", ".flv"}
 SONG_EXT = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".mp4", ".webm"}
-DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": []}
+DEFAULTS = {"pace": "normal", "order": "loose", "start": 0, "end": 0, "lyric_offset": 0, "skips": [], "focus": [], "blur": [], "blur_auto": True}
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.json.ensure_ascii = False
@@ -173,7 +174,7 @@ def upload(pid, kind):
         abort(404)
     if ext not in (VIDEO_EXT if kind == "video" else SONG_EXT):
         return fail(f"ไม่รองรับไฟล์ {ext or 'ที่ไม่มีนามสกุล'}")
-    if running(pid, kind) or running(pid, "render"):
+    if running(pid, kind) or running(pid, "render") or (kind == "video" and running(pid, "subs")):
         return fail("ไฟล์เดิมกำลังถูกใช้งานอยู่ รอสักครู่แล้วลองใหม่", 409)
     size = request.content_length or 0
     if shutil.disk_usage(d).free < size * 1.2 + 5e8:
@@ -200,6 +201,7 @@ def upload(pid, kind):
     if kind == "video":
         shutil.rmtree(d / "thumbs", ignore_errors=True)
         (d / "thumbs").mkdir()
+        (d / "subs.npy").unlink(missing_ok=True)
         save(pid, **change, video={**info["video"], "duration": info["duration"], "file": path.name}, shots=None, banned=[])
         start_job(pid, "video", lambda job: scan(pid, job))
     else:
@@ -215,6 +217,34 @@ def scan(pid, job):
     if not shots:
         raise media.MediaError("ไม่พบฉากที่ใช้ได้ในวิดีโอนี้ (ภาพมืดหรือนิ่งทั้งไฟล์)")
     save(pid, shots=shots)
+
+
+def find_subs(pid, progress):
+    d, v = folder(pid), load(pid)["video"]
+    grid = media.scan_subs(d / "proxy.mp4", v["duration"] * float(edit.Fraction(v["fps"])), progress)
+    tmp = d / "subs.part.npy"
+    np.save(tmp, grid)
+    os.replace(tmp, d / "subs.npy")
+
+
+def sub_spans(pid, p):
+    grid = np.load(folder(pid) / "subs.npy")
+    return {b["id"]: analyze.sub_times(grid, b, media.SUB_STEP) for b in p["options"]["blur"]}
+
+
+@app.get("/api/p/<pid>/subs")
+def subs(pid):
+    """ช่วงที่เจอซับในแต่ละกรอบ ครั้งแรกต้องสแกนก่อน (สั่งงานแล้วให้หน้าเว็บรอ)"""
+    p = load(pid)
+    if not p["shots"]:
+        return fail("รอวิเคราะห์วิดีโอก่อน", 409)
+    if not (folder(pid) / "subs.npy").exists():
+        if jobs.get((pid, "subs"), {}).get("state") == "error" and "retry" not in request.args:
+            return jsonify(boxes=None, error=jobs[(pid, "subs")]["error"])
+        if not running(pid, "subs"):
+            start_job(pid, "subs", lambda job: find_subs(pid, lambda x: job.update(progress=x)))
+        return jsonify(boxes=None)
+    return jsonify(boxes=sub_spans(pid, p))
 
 
 def listen(pid):
@@ -249,7 +279,7 @@ def clean_options(raw):
     o = {"pace": raw["pace"], "order": raw["order"], "start": num(raw["start"], 0, 86400), "end": num(raw["end"], 0, 86400),
          "lyric_offset": num(raw["lyric_offset"], -60, 60),
          "skips": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw["skips"]][:20],
-         "focus": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw.get("focus") or []][:60], "blur": []}
+         "focus": [[num(a, 0, 86400), num(z, 0, 86400)] for a, z in raw.get("focus") or []][:60], "blur": [], "blur_auto": bool(raw.get("blur_auto", True))}
     for r in (raw.get("blur") or [])[:6]:
         b = {"id": int(r["id"]), **{k: num(r[k], 0, 1) for k in "xywh"}}
         b["w"], b["h"] = max(.02, b["w"]), max(.02, b["h"])
@@ -284,7 +314,7 @@ def clean_clips(p, raw):
     """คลิปต้องต่อกันสนิทตั้งแต่เฟรม 0 ยาวเท่าช่วงเพลงที่เลือก และอ้างถึงฉากที่มีจริง"""
     byid, at, out = {s["id"]: s for s in p["shots"]}, 0, []
     for c in raw:
-        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **({"noblur": [int(x) for x in c["noblur"]][:20]} if c.get("noblur") else {})}
+        c = {**{k: int(c[k]) for k in ("at", "frames", "shot", "src")}, **{k: [int(x) for x in c[k]][:20] for k in ("noblur", "doblur") if c.get(k)}}
         s = byid[c["shot"]]
         if c["at"] != at or c["frames"] < 1 or not s["a"] <= c["src"] < s["z"]:
             raise ValueError
@@ -344,6 +374,8 @@ def swap(pid):
         got = edit.swap(p, clips, i, [int(x) for x in body["avoid"]])
     except (KeyError, TypeError, ValueError):
         return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
+    if got:  # ฉากใหม่ ไม่ใช้ค่าเบลอที่ตั้งไว้กับฉากเดิม
+        got = {k: v for k, v in got.items() if k not in ("noblur", "doblur")}
     return jsonify(got) if got else fail("ไม่มีฉากอื่นที่ยาวพอสำหรับช่องนี้ ลองแบ่งคลิปก่อน")
 
 
@@ -392,9 +424,16 @@ def render(pid):
 
     def work(job):
         tmp = d / "output.part.mp4"
+        spans = None
+        if p["options"]["blur"] and p["options"]["blur_auto"]:
+            while running(pid, "subs"):
+                time.sleep(.3)
+            if not (d / "subs.npy").exists():
+                find_subs(pid, lambda x: None)
+            spans = sub_spans(pid, p)
         try:
             media.render(d / p["video"]["file"], d / "song.wav", tmp, p["video"], p["clips"], edit.song_range(p)[0],
-                         height, lambda x: job.update(progress=x), lambda: job["cancel"], p["options"].get("blur"))
+                         height, lambda x: job.update(progress=x), lambda: job["cancel"], p["options"]["blur"], spans)
             os.replace(tmp, d / "output.mp4")
         finally:
             tmp.unlink(missing_ok=True)

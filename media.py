@@ -114,6 +114,57 @@ def scan_video(src, proxy, fps, duration, progress):
     return tuple(np.concatenate(x) for x in (diffs, bright, contrast, tiny))
 
 
+SUB_STEP = 6            # ตรวจซับทุกกี่เฟรม
+SUB_ROWS, SUB_COLS = 36, 40
+
+
+def _strokes(f):
+    """จุดที่เป็นเส้นตัวหนังสือ: สว่าง และมีขอบมืดประกบทั้งซ้ายและขวาในระยะไม่กี่พิกเซล"""
+    f = f.astype(np.int16)
+    left, right = np.full_like(f, 255), np.full_like(f, 255)
+    for k in range(1, 7):
+        left[..., k:] = np.minimum(left[..., k:], f[..., :-k])
+        right[..., :-k] = np.minimum(right[..., :-k], f[..., k:])
+    dark = np.maximum(left, right)
+    return (f > 140) & (dark < 115) & (f - dark > 75)
+
+
+def scan_subs(proxy, frames, progress):
+    """นับจุดตัวหนังสือในตารางย่อยทั้งภาพ ย้ายกรอบเบลอทีหลังได้โดยไม่ต้องสแกนใหม่"""
+    w, h, n = 640, 360, 48
+    p = subprocess.Popen(**QUIET, args=BASE + ["-loglevel", "error", "-i", str(proxy), "-an", "-vf",
+                         f"select='not(mod(n,{SUB_STEP}))',scale={w}:{h},format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out, last, done = [], None, 0
+    try:
+        while buf := p.stdout.read(w * h * n):
+            m = _strokes(np.frombuffer(buf, np.uint8)[:len(buf) // (w * h) * w * h].reshape(-1, h, w))
+            if last is not None:
+                m = np.concatenate([last, m])
+            # ซับอยู่นิ่ง ภาพเคลื่อนไหวไม่นิ่ง: นับเฉพาะจุดที่ค้างที่เดิมสองครั้งติดกัน
+            same = m[1:] & m[:-1]
+            still = np.zeros_like(m)
+            still[1:] |= same
+            still[:-1] |= same
+            grid = still.reshape(len(m), SUB_ROWS, h // SUB_ROWS, SUB_COLS, w // SUB_COLS).sum((2, 4)).astype(np.uint8)
+            if last is not None:
+                out[-1] = np.maximum(out[-1], grid[:1])
+                grid = grid[1:]
+            out.append(grid[:-1])
+            out.append(grid[-1:])
+            last = m[-1:]
+            done += len(grid)
+            progress(min(.99, done * SUB_STEP / max(1, frames)))
+        code = p.wait()
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    if code or not out:
+        raise MediaError("ตรวจหาซับไม่สำเร็จ")
+    return np.concatenate(out)
+
+
 def grab_thumb(proxy, t, dst):
     _run(["-ss", f"{max(0, t):.3f}", "-i", str(proxy), "-frames:v", "1", "-vf", "scale=-2:120", "-q:v", "5", str(dst)], "สร้างภาพย่อ")
 
@@ -125,7 +176,7 @@ def output_size(video, height):
     return w + w % 2, h
 
 
-def render(src, wav, dst, video, clips, song_start, height, progress, cancelled, blur=None):
+def render(src, wav, dst, video, clips, song_start, height, progress, cancelled, blur=None, subs=None):
     """clips: [{'frames': จำนวนเฟรม, 'src': เฟรมเริ่มในต้นฉบับ}] ส่งภาพดิบเข้าตัวเข้ารหัสตัวเดียว จำนวนเฟรมจึงตรงเป๊ะ"""
     fps = Fraction(video["fps"])
     w, h = output_size(video, height)
@@ -136,13 +187,25 @@ def render(src, wav, dst, video, clips, song_start, height, progress, cancelled,
           f":out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p")
     pad = (f",pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p")
     def blurred(clip):
-        """เบลอเฉพาะกรอบซับ (สัดส่วนเทียบกับภาพจริง ไม่รวมขอบดำ) ข้ามกรอบที่ปิดไว้ในคลิปนี้"""
-        out, off = "", clip.get("noblur") or []
-        for i, box in enumerate(b for b in blur or [] if b["id"] not in off):
-            x, y, bw, bh = (box[k] for k in "xywh")
+        """เบลอซับ (สัดส่วนเทียบกับภาพจริง ไม่รวมขอบดำ)
+
+        subs = ช่วงเฟรมและตำแหน่งตัวหนังสือที่เจอในแต่ละกรอบ (None = เบลอเต็มกรอบตลอดคลิป)"""
+        a, z, areas = clip["src"], clip["src"] + clip["frames"], []
+        for box in blur or []:
+            if box["id"] in (clip.get("noblur") or []):
+                continue
+            if subs is None or box["id"] in (clip.get("doblur") or []):
+                areas.append((*(box[k] for k in "xywh"), ""))
+                continue
+            for s, e, x, y, bw, bh in subs[box["id"]]:
+                if s < z and e > a:
+                    t0, t1 = float((max(a, s) - a - .5) / fps), float((min(z, e) - a - .5) / fps)
+                    areas.append((x, y, bw, bh, f":enable='between(t,{t0:.4f},{t1:.4f})'"))
+        out = ""
+        for i, (x, y, bw, bh, when) in enumerate(areas):
             out += (f",split[m{i}][n{i}];[n{i}]crop='max(4,trunc(iw*{bw:.4f}/2)*2)':'max(4,trunc(ih*{bh:.4f}/2)*2)'"
                     f":'trunc(iw*{x:.4f}/2)*2':'trunc(ih*{y:.4f}/2)*2',gblur=sigma={h / 40:.1f}:steps=3[b{i}];"
-                    f"[m{i}][b{i}]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'")
+                    f"[m{i}][b{i}]overlay='trunc(W*{x:.4f}/2)*2':'trunc(H*{y:.4f}/2)*2'{when}")
         return out
 
     size = w * h * 3 // 2

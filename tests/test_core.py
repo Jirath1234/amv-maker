@@ -55,7 +55,7 @@ for pace in edit.PACE:
 # ฉากที่สั่งเน้นต้องโผล่ และอยู่ในท่อนที่แรง (25-50 วิ)
 import command
 P["clips"] = edit.make_edit(P, seed=1)
-base = {**P["options"], "pace": "normal", "focus": [], "blur": []}
+base = {**P["options"], "pace": "normal", "focus": [], "blur": [], "blur_auto": True}
 pickd = [s for s in shots if s["a"] > 500 and 1 < (s["z"] - s["a"]) / fps][5:8]
 P["options"] = {**base, "focus": [[s["a"] / fps, s["z"] / fps] for s in pickd]}
 for seed in range(5):
@@ -65,11 +65,12 @@ for seed in range(5):
     assert {s["id"] for s in pickd} <= {c["shot"] for c in clips} and all(23 < t < 51 for t in where), where
 def cmd(t): return command.run(t, dict(base), P, 2)
 ys = lambda r: [b["y"] for b in r[0]["blur"]]
-assert ys(cmd("เบลอซับอังกฤษให้หน่อย")) == [.78] and ys(cmd("เบลอซับด้านบน")) == [.03] and len(ys(cmd("เบลอซับบนและล่าง"))) == 2
+assert ys(cmd("เบลอซับอังกฤษให้หน่อย")) == [.78] and ys(cmd("เบลอซับด้านบน")) == [.01] and len(ys(cmd("เบลอซับบนและล่าง"))) == 2
 both = {**base, "blur": cmd("เบลอซับบนและล่าง")[0]["blur"]}
-assert ys(command.run("เบลอซับบนด้วย", cmd("เบลอซับ")[0], P, 0)) == [.78, .03]
+assert ys(command.run("เบลอซับบนด้วย", cmd("เบลอซับ")[0], P, 0)) == [.78, .01]
 assert ys(command.run("เลิกเบลอ", both, P, 0)) == [] and ys(command.run("เลิกเบลอด้านบน", both, P, 0)) == [.78]
 ass = analyze.parse_lyrics("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:12.50,0:00:15.00,Default,,0,0,0,,{\\k20}夜空,に\\Nx\nDialogue: 1,0:00:12.50,0:00:15.00,Default,,0,0,0,,夜空,に\\Nx\nComment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,no")
+assert cmd("เบลอซับตลอด")[0]["blur_auto"] is False and cmd("เบลอเฉพาะที่มีซับ")[0]["blur_auto"] is True
 assert ass == [{"t": 12.5, "end": 15.0, "text": "夜空,に x", "hook": False}], ass
 assert cmd("เน้นฉาก 1:20 ถึง 1:35")[0]["focus"] == [[80, 95]] and cmd("เน้นฉากนาทีที่ 2 เป็นพิเศษ")[0]["focus"] == [[120, 120.1]]
 assert len(cmd("เน้นฉากต่อสู้")[0]["focus"]) == 10 and len(cmd("เน้นฉากนี้")[0]["focus"]) == 1 and len(cmd("เน้นคลิป 5")[0]["focus"]) == 1
@@ -115,4 +116,17 @@ print("top box", top_on)
 assert min(top_on) > 5
 print("blur inside", inside.round(1), "outside", above.round(2), "noblur clip", skipped.round(2))
 assert inside > 8 and above < 1 and skipped < 1
+# เบลออัตโนมัติ: เฉพาะช่วงเฟรมที่เจอซับ
+media.render(sub_src, d / "conv.wav", d / "b.mp4", sv, [{**two[0]}, {"at": 24, "frames": 48, "src": 24, "shot": 0}], 0, 720, lambda x: None, lambda: False,
+             [{"id": 1, "x": .1, "y": .75, "w": .8, "h": .2}], {1: [[36, 48, .1, .75, .8, .2]]})
+r = subprocess.run([media.FFMPEG, "-loglevel", "error", "-i", str(d / "b.mp4"), "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True)
+C = np.frombuffer(r.stdout, np.uint8).reshape(-1, 720, 1280).astype(float)
+hit = np.flatnonzero(np.abs(A - C)[:46, 560:670, 160:1100].mean((1, 2)) > 5)
+print("auto blur frames", hit.min(), hit.max()); assert (hit == np.arange(36, 46)).all()
+g = np.zeros((40, 36, 40), np.uint8); g[10:20, 30:32, 15:22] = 20; g[30, 30:32, 15:22] = 20
+spans = analyze.sub_times(g, {"x": .08, "y": .78, "w": .84, "h": .21}, 6)
+assert len(spans) == 1 and spans[0][:2] == [54, 120] and spans[0][4] < .35 and spans[0][2] < 15 / 40 and spans[0][2] + spans[0][4] > 22 / 40, spans
+g[:, 30:32, 15:22] = 20   # ลายที่อยู่นิ่งตลอดทั้งคลิป แล้วมีช่วงหายไปแวบเดียว ต้องไม่นับซ้ำเป็นหลายซับ
+assert len(analyze.sub_times(g, {"x": .08, "y": .78, "w": .84, "h": .21}, 6)) <= 1
+assert analyze.sub_times(g, {"x": .08, "y": .03, "w": .84, "h": .17}, 6) == []
 print("ผ่านทั้งหมด")

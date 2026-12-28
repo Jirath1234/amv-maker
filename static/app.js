@@ -107,7 +107,7 @@ async function poll() {
     const was = P.jobs; P.jobs = n.jobs; P.output = n.output;
     if ((!P.shots && n.shots) || (!P.song && n.song)) { P.shots = n.shots; P.song = n.song; P.video = n.video; draw(); }
     if (was.render?.state === 'running' && n.jobs.render?.state === 'error') toast(n.jobs.render.error);
-    drawFiles(); drawJob(); drawHint();
+    drawFiles(); drawJob(); drawHint(); if (was.subs?.state === 'running' && n.jobs.subs?.state !== 'running') { subsKey = ''; loadSubs(); } else drawBlurHint();
     if (!Object.values(P.jobs).some(j => j.state === 'running')) return;
     await new Promise(r => setTimeout(r, 700));
   }
@@ -117,7 +117,7 @@ async function poll() {
 const form = $('#options');
 function fillOptions() {
   const o = P.options, f = form.elements;
-  f.pace.value = o.pace; f.order.value = o.order; f.lyric_offset.value = o.lyric_offset;
+  f.blur_auto.value = o.blur_auto ? '1' : ''; f.pace.value = o.pace; f.order.value = o.order; f.lyric_offset.value = o.lyric_offset;
   f.start.value = o.start ? clockText(o.start, o.start % 1 ? 1 : 0) : ''; f.end.value = o.end ? clockText(o.end, o.end % 1 ? 1 : 0) : '';
   f.skips.value = o.skips.map(s => s.map(t => clockText(t, 0)).join('-')).join(', ');
   // เวลาเดี่ยวเก็บเป็นช่วงสั้น ๆ 0.1 วินาที
@@ -136,7 +136,7 @@ function readOptions() {
   const start = parseTime(f.start.value), end = parseTime(f.end.value);
   if (end && end - start < 1) throw Error('เวลาจบเพลงต้องมากกว่าเวลาเริ่ม');
   if (start > P.song.duration - 1) throw Error('เวลาเริ่มเกินความยาวเพลง');
-  return { pace: f.pace.value, order: f.order.value, start, end, skips, focus, blur: P.options.blur, lyric_offset: +f.lyric_offset.value || 0 };
+  return { pace: f.pace.value, order: f.order.value, start, end, skips, focus, blur: P.options.blur, blur_auto: P.options.blur_auto, lyric_offset: +f.lyric_offset.value || 0 };
 }
 form.onsubmit = e => { e.preventDefault(); makePlan(); };
 const makePlan = single(() => planWith(readOptions()));
@@ -156,7 +156,7 @@ function drawHint() {
 
 // ---------- วาดหน้าจอ ----------
 function draw() {
-  drawFiles(); drawHint(); drawJob();
+  drawFiles(); drawHint(); drawJob(); loadSubs();
   const has = ready() && P.clips.length > 0;
   $('#scroll').hidden = $('#inspector').hidden = !has; $('#renderbox').hidden = !has; $('#play').disabled = !has; $('#undo').disabled = !undo.length;
   $('#command').hidden = !ready(); $('#addlow').disabled = $('#addtop').disabled = !ready() || !P.clips.length;
@@ -294,49 +294,93 @@ async function toggleStar(s) {
   toast(on ? 'เลิกเน้นฉากนี้แล้ว' : 'จำไว้แล้ว กด "จัดฉากใหม่" เพื่อย้ายฉากนี้ไปท่อนที่แรงที่สุด');
 }
 $('#star').onclick = single(() => toggleStar(shotOf(P.clips[sel])));
-const addBox = y => single(async () => {
+const addBox = (y, h) => single(async () => {
   const b = P.options.blur; if (b.length >= 6) throw Error('ใส่กรอบเบลอได้ไม่เกิน 6 กรอบ');
-  await setOptions({ ...P.options, blur: [...b, { id: Math.max(0, ...b.map(x => x.id)) + 1, x: .08, y, w: .84, h: .17 }] });
+  await setOptions({ ...P.options, blur: [...b, { id: Math.max(0, ...b.map(x => x.id)) + 1, x: .08, y, w: .84, h }] });
 });
-$('#addlow').onclick = addBox(.8); $('#addtop').onclick = addBox(.03);
+$('#addlow').onclick = addBox(.78, .21); $('#addtop').onclick = addBox(.01, .19);
 $('#command').onsubmit = async e => {
   e.preventDefault(); const text = $('#say').value.trim(); if (!text) return;
   let action;
   await single(async () => {
     const r = await api(`p/${P.id}/command`, 'POST', { text, options: readOptions(), clip: sel });
     if (r.options && r.replan && P.clips.length) await planWith(r.options);
-    else if (r.options && !r.action && JSON.stringify(r.options.blur) !== JSON.stringify(P.options.blur)) await setOptions({ ...P.options, blur: r.options.blur });
+    else if (r.options && !r.action && JSON.stringify([r.options.blur, r.options.blur_auto]) !== JSON.stringify([P.options.blur, P.options.blur_auto])) await setOptions({ ...P.options, blur: r.options.blur, blur_auto: r.options.blur_auto });
     else if (r.options && r.replan) { P.options = (await api(`p/${P.id}/options`, 'PUT', { options: r.options })).options; fillOptions(); draw(); }
     action = r.action; $('#reply').textContent = r.reply; if (r.options) $('#say').value = '';
   })();
   if (action) $('#' + action).click();
 };
+// แต่ละกรอบในแต่ละคลิป: auto = ตามที่ตรวจเจอ, on = เบลอทั้งคลิป, off = ไม่เบลอ
+let subs = null, subsKey = '';
+const blurMode = (c, id) => c.noblur?.includes(id) ? 'off' : c.doblur?.includes(id) ? 'on' : 'auto';
+function withMode(c, id, mode) {
+  const { noblur = [], doblur = [], ...rest } = c, no = noblur.filter(x => x !== id), yes = doblur.filter(x => x !== id);
+  if (mode === 'off') no.push(id); if (mode === 'on') yes.push(id);
+  return { ...rest, ...(no.length && { noblur: no }), ...(yes.length && { doblur: yes }) };
+}
+const spans = id => P.options.blur_auto && subs ? subs[id] || [] : null;   // null = ยังไม่รู้ หรือเบลอตลอด
+const nowFrame = c => Math.floor(c.src + Math.min(c.frames - 1, Math.max(0, (song.currentTime - range()[0]) * fps() - c.at)) + .01);
+// บริเวณที่ต้องเบลอในเฟรมนี้ [x, y, w, h] เทียบกับทั้งภาพ
+function blurAreas(c, b, f) {
+  const m = blurMode(c, b.id), s = spans(b.id); if (m === 'off') return [];
+  return m === 'on' || !s ? [[b.x, b.y, b.w, b.h]] : s.filter(([a, z]) => a <= f && f < z).map(r => r.slice(2));
+}
+const isBlurred = (c, id, f) => { const m = blurMode(c, id), s = spans(id); return m === 'on' || (m === 'auto' && (!s || s.some(([a, z]) => a <= f && f < z))); };
+const hasSub = (c, id) => { const s = spans(id); return !s || s.some(([a, z]) => a < c.src + c.frames && z > c.src); };
+function modeText(c, id) {
+  const m = blurMode(c, id); if (m === 'off') return 'คลิปนี้: ไม่เบลอ'; if (m === 'on' || !P.options.blur_auto) return 'คลิปนี้: เบลอตลอด';
+  return !subs ? 'กำลังหาซับ…' : hasSub(c, id) ? 'อัตโนมัติ: เจอซับ' : 'อัตโนมัติ: ไม่เจอซับ';
+}
+async function loadSubs() {
+  const o = P.options, need = ready() && P.clips.length && o.blur.length && o.blur_auto, key = need ? P.id + P.files.video + P.video.duration + JSON.stringify(o.blur) : '';
+  if (key !== subsKey) {
+    subsKey = key; if (!need) subs = null;
+    if (need) try {
+      const r = await api(`p/${P.id}/subs`); if (subsKey !== key) return;
+      subs = r.boxes; if (!subs) { subsKey = ''; if (r.error) toast(r.error); else if (P.jobs.subs?.state !== 'running') poll(); }
+    } catch (e) { subsKey = ''; toast(e.message); }
+    if (P.clips.length) tick(true);
+  }
+  drawBlurHint();
+}
+function drawBlurHint() {
+  const o = P.options, j = P.jobs.subs;
+  $('#blurwhen').hidden = !o.blur.length;
+  $('#blurhint').textContent = !o.blur.length ? 'ใช้เมื่อซับฝังอยู่ในภาพ' : !o.blur_auto ? '' : j?.state === 'running' ? `กำลังหาซับ ${Math.round(j.progress * 100)}%` : subs ? `เจอซับใน ${P.clips.filter(c => o.blur.some(b => hasSub(c, b.id))).length} จาก ${P.clips.length} คลิป` : '';
+}
+for (const r of form.elements.blur_auto) r.onchange = single(async () => { try { await setOptions({ ...P.options, blur_auto: !!form.elements.blur_auto.value }); } finally { form.elements.blur_auto.value = P.options.blur_auto ? '1' : ''; } });
+
 let drag = null, blurKey = '';
 const picture = () => { const v = vids[front], W = $('#screen').clientWidth, H = $('#screen').clientHeight, k = Math.min(W / v.videoWidth, H / v.videoHeight); return [v.videoWidth * k, v.videoHeight * k, W, H]; };
 function placeBlur(c) {
   const host = $('#blurs'), show = c && vids[front].videoWidth, playing = !song.paused;
-  const boxes = show ? P.options.blur.filter(b => !playing || !c.noblur?.includes(b.id)).map(b => drag?.box.id === b.id ? drag.box : b) : [];
-  const [w, h, W, H] = show ? picture() : [0, 0, 0, 0], key = JSON.stringify([boxes, c?.noblur, W, H, w]);
+  const at = show ? nowFrame(c) : 0;
+  const boxes = show ? P.options.blur.filter(b => !playing || isBlurred(c, b.id, at)).map(b => drag?.box.id === b.id ? drag.box : b) : [];
+  const [w, h, W, H] = show ? picture() : [0, 0, 0, 0], key = JSON.stringify([boxes, boxes.map(b => [blurAreas(c, b, at), modeText(c, b.id)]), W, H, w]);
   if (key === blurKey) return; blurKey = key;
   // ใช้กล่องเดิมซ้ำ การลากจะได้ไม่สะดุด
   for (const n of [...host.children]) if (!boxes.some(b => b.id === +n.dataset.id)) n.remove();
   for (const b of boxes) {
-    const off = !!c.noblur?.includes(b.id); let n = [...host.children].find(x => +x.dataset.id === b.id);
+    const off = !isBlurred(c, b.id, at); let n = [...host.children].find(x => +x.dataset.id === b.id);
     if (!n) { n = blurBox(b.id); host.append(n); }
-    n.classList.toggle('off', off); n.querySelector('.toggle').textContent = off ? 'เบลอคลิปนี้' : 'ปิดเฉพาะคลิปนี้';
+    n.classList.toggle('off', off); n.querySelector('.toggle').textContent = modeText(c, b.id);
     Object.assign(n.style, { left: (W - w) / 2 + b.x * w + 'px', top: (H - h) / 2 + b.y * h + 'px', width: b.w * w + 'px', height: b.h * h + 'px' }); n.style.setProperty('--b', h / 40 + 'px');
+    n.querySelectorAll('.veil').forEach(x => x.remove());
+    for (const [x, y, bw, bh] of blurAreas(c, b, at)) { const v = el('div', { className: 'veil' }); Object.assign(v.style, { left: (x - b.x) * w - 1 + 'px', top: (y - b.y) * h - 1 + 'px', width: bw * w + 'px', height: bh * h + 'px' }); n.prepend(v); }
   }
 }
 const nowClip = () => P.clips[clipAt((song.currentTime - range()[0]) * fps())];
 function blurBox(id) {
-  const toggle = el('button', { className: 'toggle' }), del = el('button', { textContent: 'ลบกรอบ' }), n = el('div', { className: 'blurbox', title: 'ลากเพื่อย้าย ลากมุมเพื่อปรับขนาด' }, el('span', {}, toggle, del), el('i'));
+  const toggle = el('button', { className: 'toggle', title: 'กดเพื่อเปลี่ยนเฉพาะคลิปนี้' }), del = el('button', { textContent: 'ลบกรอบ' }), n = el('div', { className: 'blurbox', title: 'ลากเพื่อย้าย ลากมุมเพื่อปรับขนาด' }, el('span', {}, toggle, del), el('i'));
   n.dataset.id = id;
   toggle.onclick = single(async () => {
-    const i = P.clips.indexOf(nowClip()), clips = [...P.clips], { noblur = [], ...c } = clips[i], list = noblur.includes(id) ? noblur.filter(x => x !== id) : [...noblur, id];
-    clips[i] = list.length ? { ...c, noblur: list } : c; sel = i; await commit(clips);
+    const i = P.clips.indexOf(nowClip()), clips = [...P.clips], c = clips[i], now = blurMode(c, id);
+    const next = P.options.blur_auto ? { auto: 'on', on: 'off', off: 'auto' }[now] : now === 'off' ? 'on' : 'off';
+    clips[i] = withMode(c, id, next === 'on' && !P.options.blur_auto ? 'auto' : next); sel = i; await commit(clips);
   });
   del.onclick = single(async () => {
-    const clips = P.clips.map(({ noblur, ...c }) => { const l = noblur?.filter(x => x !== id); return l?.length ? { ...c, noblur: l } : c; });
+    const clips = P.clips.map(c => withMode(c, id, 'auto'));
     await commit(clips, P.banned, { ...P.options, blur: P.options.blur.filter(b => b.id !== id) });
   });
   n.onpointerdown = e => { if (busy || e.target.tagName === 'BUTTON') return; stop(); e.preventDefault(); n.setPointerCapture(e.pointerId); const from = P.options.blur.find(b => b.id === id); drag = { x: e.clientX, y: e.clientY, from, box: from, size: e.target.tagName === 'I' }; };
@@ -356,7 +400,7 @@ function drawGallery() {
   $('#shots').replaceChildren(...P.shots.filter(s => !$('#unused').checked || !used[s.id]).map(s => {
     const off = P.banned.includes(s.id), short = s.z - s.a - 2 < c.frames;
     const pick = el('button', { className: `shot${s.id === c.shot ? ' cur' : ''}${short || off ? ' short' : ''}`, disabled: short || off, ariaLabel: `ฉากนาทีที่ ${clockText(s.a / fps(), 0)}` }, el('img', { loading: 'lazy', alt: '', src: thumb((s.a + s.z) / 2) }));
-    pick.onclick = single(async () => { const clips = [...P.clips]; clips[sel] = { ...c, shot: s.id, src: Math.min(s.a + 2, s.z - c.frames) }; await commit(clips); $('#gallery').close(); });
+    pick.onclick = single(async () => { const clips = [...P.clips]; const { noblur, doblur, ...keep } = c; clips[sel] = { ...keep, shot: s.id, src: Math.min(s.a + 2, s.z - c.frames) }; await commit(clips); $('#gallery').close(); });
     const info = el('p', {}, el('span', { textContent: `${clockText(s.a / fps(), 0)} · ${((s.z - s.a) / fps()).toFixed(1)} วิ${used[s.id] ? ' · ใช้แล้ว' : ''}` }));
     if (off) info.append(el('button', { textContent: 'ใช้ได้อีก', onclick: single(async () => { await commit(P.clips, P.banned.filter(x => x !== s.id)); drawGallery(); }) }));
     const on = starred(s);

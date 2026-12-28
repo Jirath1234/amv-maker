@@ -176,6 +176,90 @@ def parse_lyrics(text):
     return rows
 
 
+# ---------- หาซับที่ฝังในภาพ ----------
+def _text_box(line, box_mid):
+    """หาบรรทัดตัวหนังสือในหนึ่งภาพ คืน (คอลัมน์ซ้าย, ขวา, แถวบน, ล่าง) หรือ None"""
+    best = None
+    for need, k in ((9, 3), (18, 2)):                  # ประโยคปกติติดกัน 3 ช่อง หรือคำสั้น ๆ ที่เส้นชัด 2 ช่อง
+        for r in np.flatnonzero((line >= need).sum(1) >= k):
+            cols = np.flatnonzero(line[r] >= 5)
+            for group in np.split(cols, np.flatnonzero(np.diff(cols) > 3) + 1):   # เว้นวรรคได้ไม่เกิน 2 ช่อง
+                strong = line[r, group] >= need
+                run = max((len(x) for x in "".join("x" if v else " " for v in strong).split()), default=0)
+                # ซับบทพูดอยู่กึ่งกลางจอเสมอ ลายฉากหลังมักไม่
+                if run < k or abs((group[0] + group[-1] + 1) / 2 - box_mid) > 3:
+                    continue
+                if best is None or line[r, group].sum() > best[0]:
+                    best = (line[r, group].sum(), int(group[0]), int(group[-1]), int(r))
+    if best is None:
+        return None
+    _, a, z, r = best
+    # ซับสองบรรทัด: รวมแถวติดกันที่มีเส้นตัวหนังสือในแนวเดียวกัน
+    solid = (line[:, a:z + 1] >= 9).sum(1) >= 2
+    top = bottom = r
+    while top > 0 and solid[max(0, top - 3):top].any():
+        top -= 1
+    while bottom < len(line) - 1 and solid[bottom + 1:bottom + 4].any():
+        bottom += 1
+    wide = np.flatnonzero((line[top:bottom + 1] >= 9).any(0))
+    wide = wide[(wide >= a - 8) & (wide <= z + 8)]
+    return min(a, int(wide.min(initial=a))), max(z, int(wide.max(initial=z))), top, bottom + 2
+
+
+def _looks_like_sub(grid, i, j, x0, y0, x1, y1):
+    """แยกซับออกจากลายฉาก (หญ้า ไม้ อิฐ): ซับโผล่มาและหายไปทันที เส้นแน่น และไม่ขยับ"""
+    _, rows, cols = grid.shape
+    area = (slice(int(y0 * rows), int(np.ceil(y1 * rows))), slice(int(x0 * cols), int(np.ceil(x1 * cols))))
+    here = grid[(slice(i, j + 1), *area)].astype(float)
+    ink = here.sum((1, 2)).mean()
+    if ink / here[0].size < 2:
+        return False
+    for k in (i - 3, j + 3):
+        if 0 <= k < len(grid):
+            side = grid[(k, *area)].astype(float)
+            # ลายเดิมอยู่ตรงนี้อยู่แล้ว: ผ่านได้ต่อเมื่อมีเส้นเพิ่มขึ้นมาชัดเจน
+            if side.sum() / ink > .55 and np.clip(here.mean(0) - side, 0, None).mean() < 1.6:
+                return False
+    share = ink / (grid[i:j + 1].sum() / (j - i + 1) + 1)
+    jitter = here.std(0).sum() / (here.mean(0).sum() + 1)
+    return not (share < .35 and jitter > .2 and j - i < 12)
+
+
+def sub_times(grid, box, step):
+    """คืน [เฟรมเริ่ม, เฟรมจบ, x, y, w, h] ของซับแต่ละช่วง กรอบคลุมแค่ตัวหนังสือ"""
+    _, rows, cols = grid.shape
+    r0, r1 = int(box["y"] * rows), min(rows, int(np.ceil((box["y"] + box["h"]) * rows)))
+    c0, c1 = int(box["x"] * cols), int(np.ceil((box["x"] + box["w"]) * cols))
+    g = grid[:, r0:r1, c0:c1].astype(np.int32)
+    if g.shape[1] < 3:
+        g = np.pad(g, ((0, 0), (0, 3 - g.shape[1]), (0, 0)))
+    line = g[:, :-2] + g[:, 1:-1] + g[:, 2:]           # หนึ่งบรรทัดสูงราว 3 ช่อง
+    # กรอบที่ลากไว้นอกกลางจอ ให้ยึดกลางกรอบแทน
+    mid = box["x"] + box["w"] / 2
+    mid = (.5 if abs(mid - .5) < .15 else mid) * cols - c0
+    found = [(int(i), b) for i in np.flatnonzero((line >= 9).sum(2).max(1) >= 2) if (b := _text_box(line[i], mid))]
+    groups = []
+    for i, b in found:
+        if groups and i - groups[-1][-1][0] <= 3:
+            groups[-1].append((i, b))
+        else:
+            groups.append([(i, b)])
+    out = []
+    for grp in groups:
+        if len(grp) < 3:                               # ซับจริงค้างอยู่เกินครึ่งวินาที
+            continue
+        a, z, top, bottom = (np.array([b[k] for _, b in grp]) for k in range(4))
+        # ใช้ขอบที่กว้างเกือบสุด ไม่ให้ภาพเดียวที่จับเกินมาขยายกรอบ
+        x0, x1 = np.percentile(a, 8) + c0 - 1.5, np.percentile(z, 92) + c0 + 2.5
+        y0, y1 = np.percentile(top, 8) + r0 - .7, np.percentile(bottom, 92) + r0 + 1.7
+        x0, y0, x1, y1 = max(0, x0 / cols), max(0, y0 / rows), min(1, x1 / cols), min(1, y1 / rows)
+        first, last = grp[0][0] * step, grp[-1][0] * step
+        if not _looks_like_sub(grid, grp[0][0], grp[-1][0], x0, y0, x1, y1):
+            continue
+        out.append([max(0, first - step), last + step, *(round(float(v), 4) for v in (x0, y0, x1 - x0, y1 - y0))])
+    return out
+
+
 # ---------- แบ่งฉาก ----------
 def find_shots(diffs, bright, contrast, tiny, fps):
     n = len(diffs)
