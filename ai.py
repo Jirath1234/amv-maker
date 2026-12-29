@@ -232,10 +232,11 @@ For every shot return:
 - moods: 1-3 moods the shot conveys
 - credit: true if opening/ending credits or a show logo is written on the image (dialogue subtitles do not count)
 - weird: true if it would look odd in a music video: transition or motion blur, title card, eyecatch, preview card, unreadable close-up, nearly empty frame
+- new: true if the place or time has changed since the shot with the previous id, so a new scene of the story starts here. Cutting between people who are in the same conversation or action is NOT a new scene. For the first id in the list answer false
 Return exactly one entry for each of these ids: """
-SEE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "d", "moods", "credit", "weird"], "properties": {
+SEE_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "d", "moods", "credit", "weird", "new"], "properties": {
     "id": {"type": "INTEGER"}, "d": {"type": "STRING"}, "moods": {"type": "ARRAY", "items": {"type": "STRING", "enum": MOODS}},
-    "credit": {"type": "BOOLEAN"}, "weird": {"type": "BOOLEAN"}}}}
+    "credit": {"type": "BOOLEAN"}, "weird": {"type": "BOOLEAN"}, "new": {"type": "BOOLEAN"}}}}
 
 
 def describe(client, sheets, save, progress):
@@ -258,7 +259,9 @@ def describe(client, sheets, save, progress):
         for r in rows if isinstance(rows, list) else []:
             if isinstance(r, dict) and r.get("id") in ids:
                 found[str(r["id"])] = {"d": str(r.get("d", ""))[:160], "moods": [m for m in r.get("moods") or [] if m in MOODS][:3],
-                                       "credit": bool(r.get("credit")), "weird": bool(r.get("weird"))}
+                                       "credit": bool(r.get("credit")), "weird": bool(r.get("weird")),
+                                       # ฉากแรกของชุดไม่มีฉากก่อนหน้าให้เทียบ ใช้โทนสีตัดสินแทน
+                                       **({"new": r["new"]} if isinstance(r.get("new"), bool) and r["id"] != ids[0] else {})}
         for i in ids:
             found.setdefault(str(i), {"d": "", "moods": [], "credit": False, "weird": False})
         save(found)

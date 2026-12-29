@@ -146,17 +146,37 @@ def projects():
     for f in PROJECTS.glob("*/project.json"):
         try:
             p = json.loads(f.read_text("utf-8"))
-            out.append({"id": p["id"], "name": p["name"], "created": p["created"]})
-        except (ValueError, KeyError):
+            clips, shots = p.get("clips") or [], p.get("shots")
+            c = clips[len(clips) // 3] if clips else None
+            jobs_on = [k for (i, k), j in list(jobs.items()) if i == p["id"] and j["state"] == "running"]
+            out.append({"id": p["id"], "name": p["name"], "created": p["created"], "changed": f.stat().st_mtime, "clips": len(clips),
+                        "video": p["files"].get("video"), "song": p["files"].get("song"), "ready": bool(shots and p.get("song")),
+                        "length": sum(x["frames"] for x in clips) / float(edit.Fraction(p["video"]["fps"])) if clips else 0,
+                        "cover": c["src"] + c["frames"] // 2 if c else (shots[len(shots) // 3]["a"] + shots[len(shots) // 3]["z"]) // 2 if shots else None,
+                        "output": bool(p.get("output")), "jobs": jobs_on})
+        except (ValueError, KeyError, TypeError, OSError):
             continue
-    return jsonify(sorted(out, key=lambda p: -p["created"]))
+    return jsonify(sorted(out, key=lambda p: -p["changed"]))
+
+
+def clean_name(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip()[:80]
+
+
+@app.put("/api/p/<pid>/name")
+def rename(pid):
+    name = clean_name((request.get_json(silent=True) or {}).get("name"))
+    if not name:
+        return fail("ใส่ชื่อโปรเจกต์ก่อน")
+    return jsonify(public(save(pid, name=name, named=True)))
 
 
 @app.post("/api/projects")
 def create():
     pid = uuid.uuid4().hex[:12]
     (PROJECTS / pid / "thumbs").mkdir(parents=True)
-    p = {"id": pid, "name": "AMV ใหม่", "created": time.time(), "files": {}, "options": dict(DEFAULTS),
+    name = clean_name((request.get_json(silent=True) or {}).get("name"))
+    p = {"id": pid, "name": name or "AMV ใหม่", "named": bool(name), "created": time.time(), "files": {}, "options": dict(DEFAULTS),
          "video": None, "shots": None, "song": None, "lyrics": [], "banned": [], "clips": [], "output": None, **AI_FIELDS}
     (PROJECTS / pid / "project.json").write_text(json.dumps(p, ensure_ascii=False), "utf-8")
     return jsonify(public(p))
@@ -224,7 +244,7 @@ def upload(pid, kind):
         save(pid, **change, video={**info["video"], "duration": info["duration"], "file": path.name}, shots=None, banned=[], ai_shots={})
         start_job(pid, "video", lambda job: scan(pid, job))
     else:
-        save(pid, **change, song=None, song_file=path.name, name=Path(name).stem[:80])
+        save(pid, **change, song=None, song_file=path.name, **({} if p.get("named") else {"name": Path(name).stem[:80]}))
         start_job(pid, "song", lambda job: listen(pid))
     return jsonify(public(load(pid)))
 
@@ -557,6 +577,20 @@ def suggest(pid):
         if not 0 <= i < len(clips):
             raise ValueError
         return jsonify(edit.suggest(p, clips, i, [int(x) for x in body["avoid"]]))
+    except (KeyError, TypeError, ValueError):
+        return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
+
+
+@app.post("/api/p/<pid>/events")
+def events(pid):
+    """เหตุการณ์อื่นที่ใส่แทนทั้งช่วงได้"""
+    body = request.get_json()
+    p = load(pid)
+    try:
+        clips, i = clean_clips(p, body["clips"]), int(body["index"])
+        if not 0 <= i < len(clips):
+            raise ValueError
+        return jsonify(edit.events(p, clips, i, [int(x) for x in body["avoid"]]))
     except (KeyError, TypeError, ValueError):
         return fail("ข้อมูลไทม์ไลน์ไม่ตรงกัน ลองรีเฟรชหน้าเว็บ")
 

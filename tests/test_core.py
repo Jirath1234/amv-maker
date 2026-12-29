@@ -196,7 +196,12 @@ for pace in edit.PACE:
     ids = [c["shot"] for c in edit.make_edit(q, 1)]; assert len(ids) == len(set(ids)), (pace, len(ids), len(set(ids)))
 q["shots"] = many[:12]; got = edit.make_edit(q, 1); u, v = edit.song_range(q); print("ฉากน้อย", sum(c["frames"] for c in got), (v - u) * 24); assert abs(sum(c["frames"] for c in got) - (v - u) * 24) <= 1 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(got, got[1:]))   # ฉากน้อยเกินไปก็ยังเต็มเพลง
 # เดินหน้าตามต้นฉบับ: story ห้ามย้อน, loose ย้อนได้ครั้งเดียวและต้องอยู่ก่อนพีค
-ep = [{"id": i, "a": i * 84, "z": i * 84 + 82, "rank": float(g.random()), "sig": [float(x) for x in g.random(96) * 255]} for i in range(380)]
+# ตอนจำลอง: 38 เหตุการณ์ เหตุการณ์ละ 10 ฉาก สีของแต่ละเหตุการณ์ต่างกัน
+paint = [np.tile(g.random(3) * 200, 32) for _ in range(38)]
+ep = [{"id": i, "a": i * 84, "z": i * 84 + 82, "rank": float(g.random()), "sig": [float(x) for x in paint[i // 10] + g.random(96) * 55]} for i in range(380)]
+b = edit.borders(ep, {}, 24.); real = {i for i in range(380) if i % 10 == 0}
+assert sum(b[i] > .5 for i in real) >= 30 and not any(b[i] > .5 for i in range(380) if i not in real), b.round(1).tolist()
+assert edit.borders(ep, {"15": {"new": True}}, 24.)[15] == 1 and np.mean(edit.borders([{**s, "sig": [float(x) for x in g.random(96) * 255]} for s in ep], {}, 24.) > .5) < .3 and len(edit.borders([], {}, 24.)) == 0
 hot = [.35] * 480
 for u in range(300, 360): hot[u] = .95
 tune4 = {"duration": 240, "bpm": 120, "downbeat": 0, "beats": [i * .5 for i in range(480)], "onsets": [i * .25 for i in range(960)], "energy": hot}
@@ -208,6 +213,10 @@ for order, pace in (("story", "normal"), ("loose", "normal"), ("loose", "slow"),
         assert sum(x["frames"] for x in c) == 240 * 24 and all(x["at"] + x["frames"] == y["at"] for x, y in zip(c, c[1:])) and len({x["shot"] for x in c}) == len(c)
         jumps = [(y["at"] / 24, (y["src"] - x["src"] - x["frames"]) / 24) for x, y in zip(c, c[1:]) if y["src"] != x["src"] + x["frames"]]
         turns = [t for t, gap in jumps if gap < 0]
+        # ไม่ข้ามไปเหตุการณ์อื่นกลางคัน และไม่มีฉากโผล่มาแวบเดียวตอนย้ายเหตุการณ์
+        inside = [(x, y) for x, y in zip(c, c[1:]) if y["src"] == x["src"] + x["frames"]]
+        assert sum(x["shot"] // 10 != y["shot"] // 10 for x, y in inside) <= 2, (order, pace)
+        assert not any(x["frames"] < 24 for x in c), [x["frames"] for x in c if x["frames"] < 24]
         assert (not turns if order == "story" else len(turns) == 1 and 140 < turns[0] < 149), (order, turns)
         # ห้าม jump cut: ในเหตุการณ์เดียวกันต้องเล่นต่อเนื่อง จะข้ามก็ต้องข้ามไปเหตุการณ์อื่นเลย และข้ามตรงต้นประโยคหรือต้นห้องเพลง
         main = [(t, gap) for t, gap in jumps if not (order == "loose" and 140 < t < 156)]
@@ -217,6 +226,14 @@ for order, pace in (("story", "normal"), ("loose", "normal"), ("loose", "slow"),
         edge = {round(t * 24) for t, _ in jumps}
         assert all(("fade" in x) == (x["at"] in edge) for x in c[1:] if not (order == "loose" and abs(x["at"] / 24 - 154) < .1))
 print("เดินตามเรื่อง", len(c), "คลิป ย้อนที่", turns, "ย้ายเหตุการณ์", len(jumps))
+# เปลี่ยนทั้งเหตุการณ์: ยาวเท่าเดิม ไม่ทับของที่ใช้อยู่ อยู่ในเหตุการณ์เดียวกันของต้นฉบับ และกดดูชุดถัดไปแล้วไม่ซ้ำ
+k = len(c) // 3; lo, hi = edit.event_span(c, k); span = c[hi - 1]["at"] + c[hi - 1]["frames"] - c[lo]["at"]; swaps = edit.events(q, c, k)
+assert len(swaps) >= 5 and lo <= k < hi
+for s in swaps:
+    assert sum(x["frames"] for x in s["clips"]) == span and s["clips"][0]["at"] == c[lo]["at"] and all(x["src"] + x["frames"] == y["src"] for x, y in zip(s["clips"], s["clips"][1:]))
+    assert all(ep[x["shot"]]["a"] <= x["src"] and x["src"] + x["frames"] <= ep[x["shot"]]["a"] + 84 for x in s["clips"])
+    assert not any(x["src"] < s["src"] + span and s["src"] < x["src"] + x["frames"] for x in c)
+again = edit.events(q, c, k, [s["src"] for s in swaps]); assert not {s["src"] for s in again} & {s["src"] for s in swaps}
 i = len(c) // 2; n = edit.suggest(q, c, i, count=3)
 near = [ep[x["shot"]]["a"] for x in n]; assert all(c[i - 1]["src"] - 60 * 24 < x < c[i + 1]["src"] + 60 * 24 for x in near), near
 # ภาพจางเข้าหากัน: จอดำ -> จอขาว ค่อย ๆ สว่าง และจำนวนเฟรมไม่เปลี่ยน
