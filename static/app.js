@@ -210,7 +210,7 @@ function drawHint() {
 function draw() {
   drawFiles(); drawHint(); drawJob(); loadSubs();
   const has = ready() && P.clips.length > 0;
-  $('#scroll').hidden = $('#inspector').hidden = !has; $('#renderbox').hidden = $('#replan').hidden = $('#undo').hidden = $('#full').hidden = $('.zoom').hidden = !has; $('#line').hidden = !P.lyrics.length; $('#play').disabled = !has; $('#undo').disabled = !undo.length;
+  $('#scroll').hidden = $('#inspector').hidden = !has; $('#renderbox').hidden = $('#replan').hidden = $('#undo').hidden = $('#full').hidden = $('.zoom').hidden = $('#speaker').hidden = !has; $('#line').hidden = !P.lyrics.length; $('#play').disabled = !has; $('#undo').disabled = !undo.length;
   $('#command').hidden = !ready(); $('#addlow').disabled = $('#addtop').disabled = !ready() || !P.clips.length;
   $('#empty').hidden = has; $('#empty').textContent = ready() ? 'ไฟล์พร้อมแล้ว\nตั้งค่าทางซ้าย แล้วกด "จัดฉากให้เลย"' : 'ใส่วิดีโออนิเมะกับเพลงทางซ้าย\nแล้วโปรแกรมจะแบ่งฉากและจับจังหวะให้';
   $('#bpm').textContent = P.song ? P.song.bpm + ' BPM' : '';
@@ -317,10 +317,10 @@ function playVoice(t, playing) {
     low = Math.min(low, c.duck + (1 - c.duck) * Math.min(1, far / RAMP));
     if (t >= a && t < z) now = { c, at: c.src / F + t - a, v: c.sound * Math.min(1, joined(i - 1) ? 1 : (t - a) / EDGE, joined(i) ? 1 : (z - t) / EDGE) }; else if (t < a) next ??= c;
   });
-  song.volume = low; if (!P.voice || !(now || next)) { voice.pause(); return; }
+  song.volume = low * speaker(); if (!P.voice || !(now || next)) { voice.pause(); return; }
   const src = `/media/${P.id}/voice.m4a?v=${encodeURIComponent(loaded)}`; if (voice.getAttribute('src') !== src) voice.src = src;
   if (now && playing) {
-    voice.volume = Math.min(1, Math.max(0, now.v));
+    voice.volume = Math.min(1, Math.max(0, now.v)) * speaker();
     const late = now.at - voice.currentTime;   // เหลื่อมนิดเดียวเร่งให้ทัน เหลื่อมมากค่อยกระโดด
     if (!voice.seeking && Math.abs(late) > .2) voice.currentTime = now.at;
     voice.playbackRate = Math.abs(late) < .015 ? 1 : 1 + Math.min(.08, Math.max(-.08, late * 2));
@@ -350,6 +350,16 @@ $('#full').onclick = guard(async () => { if (document.fullscreenElement) await d
 $('#screen').ondblclick = e => { if (!e.target.closest('.blurbox') && P?.clips.length) $('#full').click(); };
 $('#stage').onpointermove = $('#stage').onpointerdown = wake;
 document.onfullscreenchange = () => { const on = !!document.fullscreenElement; $('#full').textContent = on ? 'ออกจากเต็มจอ' : 'เต็มจอ'; if (!on) document.body.append($('#toast')); wake(); setTimeout(() => { if (P && ready() && P.clips.length) tick(true); }, 60); };
+// ลำโพง: ความดังตอนฟังในแอปเท่านั้น จำไว้ในเครื่อง ไม่บันทึกลงโปรเจกต์และไม่มีผลกับวิดีโอที่เรนเดอร์
+let loud = localStorage.loud === undefined ? 100 : +localStorage.loud, muted = localStorage.muted === '1';
+const speaker = () => muted ? 0 : loud / 100;
+function drawSpeaker() {
+  const now = muted ? 0 : loud; $('#volume').value = now; $('#speaker').dataset.level = now === 0 ? 0 : now < 50 ? 1 : 2;
+  $('#mute').ariaPressed = now === 0; $('#mute').ariaLabel = now === 0 ? 'เปิดเสียงลำโพง' : 'ปิดเสียงลำโพง';
+  localStorage.loud = loud; localStorage.muted = muted ? 1 : 0; if (sample) sample.volume = speaker();
+}
+$('#volume').oninput = e => { const v = +e.target.value; muted = v === 0; if (v) loud = v; drawSpeaker(); };
+$('#mute').onclick = () => { muted = !muted; drawSpeaker(); };
 $('#zoom').oninput = () => { if (ready() && P.clips.length) { drawTrack(); tick(true); } };
 $('#track').onclick = e => { if (e.target.closest('#clips')) return; const t = range()[0] + (e.clientX - $('#track').getBoundingClientRect().left) / +$('#zoom').value; seek(t); select(shown); };
 
@@ -592,7 +602,8 @@ $('#render').onclick = single(async () => { stop(); await api(`p/${P.id}/render`
 $('#cancel').onclick = guard(() => api(`p/${P.id}/cancel/${P.jobs.render?.state === 'running' ? 'render' : P.jobs.ai?.state === 'running' ? 'ai' : 'hear'}`, 'POST'));
 document.onkeydown = e => {
   if (e.target.matches('input:not([type=range],[type=radio],[type=checkbox]),select') || $('#gallery').open || document.querySelector('dialog[open]') || !P?.clips.length) return;
-  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) $('#play').click(); }
+  if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) $('#mute').click();
+  else if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) $('#play').click(); }
   else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); $('#undo').click(); }
   else if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches('input')) return;
   else if (e.code === 'KeyR') $('#swap').click();
@@ -638,7 +649,7 @@ function drawMoments() {
 const nearestClip = t => P.clips.reduce((best, c, i) => Math.abs(c.at / fps() - t) < Math.abs(P.clips[best].at / fps() - t) ? i : best, 0);
 function listen(m, button) {
   const again = button.classList.contains('on') && sample && !sample.paused && sample.from === m.start && sample.to === m.end; hush(); if (again) return;
-  const s = sample = new Audio(`/media/${P.id}/voice.m4a?v=${encodeURIComponent(P.files.video + P.files.song)}`); s.from = m.start; s.to = m.end; s.currentTime = m.start; button.classList.add('on');
+  const s = sample = new Audio(`/media/${P.id}/voice.m4a?v=${encodeURIComponent(P.files.video + P.files.song)}`); s.volume = speaker(); s.from = m.start; s.to = m.end; s.currentTime = m.start; button.classList.add('on');
   s.ontimeupdate = () => { if (s.currentTime >= m.end) { s.pause(); if (sample === s) hush(); } }; s.play().catch(() => toast('เปิดเสียงไม่ได้'));
 }
 // วางบทพูดต่อเนื่องทั้งภาพและเสียง เริ่มที่คลิปที่ i กินกี่คลิปก็ได้จนจบประโยค
@@ -755,4 +766,4 @@ if (sessionStorage.note) { toast(sessionStorage.note); sessionStorage.removeItem
 
 new EventSource('/api/alive'); // ปิดหน้าต่างแล้วโปรแกรมปิดตาม
 
-route();
+drawSpeaker(); route();

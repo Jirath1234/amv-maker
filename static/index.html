@@ -67,6 +67,7 @@
         <button id="play" disabled>เล่น</button><output id="clock">0:00.0 / 0:00.0</output><span id="bpm"></span>
         <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="ตำแหน่งในเพลง">
         <form id="command" hidden><input id="say" aria-label="พิมพ์คำสั่ง" placeholder="พิมพ์สั่งได้เลย เช่น เบลอซับล่าง, เน้นฉาก 5:20-5:35" autocomplete="off" maxlength="300"><button>สั่ง</button></form>
+        <span id="speaker"><button id="mute" aria-pressed="false" title="กด M ก็ได้ ปรับแค่เสียงตอนฟังในแอป ไม่มีผลกับวิดีโอที่เรนเดอร์"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" d="M4 9.5v5h3.5L12 18.5V5.5L7.5 9.5z"/><path class="wave1" d="M15.5 9.5a3.5 3.5 0 0 1 0 5"/><path class="wave2" d="M18 7a7 7 0 0 1 0 10"/><path class="cross" d="M16 9.5l5 5m0-5l-5 5"/></svg></button><input id="volume" type="range" min="0" max="100" aria-label="ความดังลำโพง"></span>
         <label class="zoom">ซูม <input id="zoom" type="range" min="12" max="180" value="40"></label>
         <button id="full" title="กด F หรือดับเบิลคลิกที่ภาพก็ได้">เต็มจอ</button>
       </div>
